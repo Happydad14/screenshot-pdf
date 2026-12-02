@@ -14,9 +14,14 @@ install, and `HANDOFF.md` for the latest state.
 - `Sources/ShotPDFCore/`: the engine. `ImageLoading` (decode, EXIF rotation,
   thumbnails, digest), `PageSplitter` (tall captures → page slices),
   `TextRecognition` (Apple Vision OCR, reading order), `PDFComposer` (parallel
-  prepare, then pages written in order, invisible text layer, Markdown).
-- `Sources/ScreenshotPDF/`: the app. `ShotStore` (state, ⌘V key monitor,
-  Collect clipboard polling, save), `PasteboardReader`, `ContentView`.
+  prepare, then pages written in order, invisible text layer, Markdown),
+  `Library` (the folder tree: scan, create, rename, move, copy in, trash;
+  a PDF's `.md` always travels with it; never overwrites) and
+  `NameSuggester` (largest real-word OCR line → name).
+- `Sources/ScreenshotPDF/`: the app. `ShotStore` (the batch, ⌘V key monitor,
+  Collect clipboard polling, naming, save), `LibraryStore` +
+  `LibrarySidebar` (the library sidebar and Settings), `PasteboardReader`,
+  `ContentView`.
 - `Sources/shotpdf/`: the CLI twin (`-o`, `--inspect`).
 - `scripts/build-app.sh [--install]`: builds and ad-hoc signs
   `build/Screenshot PDF.app` and stamps the commit into Info.plist (shown in
@@ -29,7 +34,7 @@ install, and `HANDOFF.md` for the latest state.
   screenshots or generated PDFs.
 - **There is no over-the-air update.** A merge changes nothing on the Mac until
   Bryan rebuilds. In the handoff, say **REBUILD ON THE MAC**:
-  `cd ~/Projects/screenshot-pdf && git pull && scripts/build-app.sh --install`
+  `cd ~/screenshot-pdf && git pull && scripts/build-app.sh --install`
   (adjust the path to wherever the clone lives).
 - **CI is the compile check.** Linux sessions cannot build this. Open a PR, wait
   for the "CI" workflow (macOS runner: tests, app build, smoke test) to be

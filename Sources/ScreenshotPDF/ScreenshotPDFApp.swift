@@ -5,15 +5,27 @@ import SwiftUI
 struct ScreenshotPDFApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var store = ShotStore.shared
+    @StateObject private var library = LibraryStore.shared
 
     var body: some Scene {
         Window("Screenshot PDF", id: "main") {
-            ContentView()
-                .environmentObject(store)
-                .frame(minWidth: 760, minHeight: 520)
+            NavigationSplitView {
+                LibrarySidebar()
+                    .navigationSplitViewColumnWidth(min: 200, ideal: 250, max: 380)
+            } detail: {
+                ContentView()
+                    .frame(minWidth: 740, minHeight: 540)
+            }
+            .environmentObject(store)
+            .environmentObject(library)
         }
-        .defaultSize(width: 940, height: 700)
-        .commands { AppCommands(store: store) }
+        .defaultSize(width: 1180, height: 760)
+        .commands { AppCommands(store: store, library: library) }
+
+        Settings {
+            SettingsView()
+                .environmentObject(library)
+        }
     }
 }
 
@@ -37,16 +49,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @MainActor
 struct AppCommands: Commands {
     @ObservedObject var store: ShotStore
+    @ObservedObject var library: LibraryStore
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
             Button("Add Screenshots…") { store.chooseFiles() }
                 .keyboardShortcut("o")
+            Button("New Folder…") { library.newFolderParent = library.saveFolder }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
         }
         CommandGroup(replacing: .saveItem) {
-            Button("Save PDF…") { store.save() }
+            Button("Save PDF") { store.save() }
                 .keyboardShortcut("s")
                 .disabled(store.shots.isEmpty || store.progress != nil)
+            Button("Save PDF As…") { store.saveAs() }
+                .keyboardShortcut("s", modifiers: [.command, .shift])
+                .disabled(store.shots.isEmpty || store.progress != nil)
+            Divider()
+            Button("Suggest Name") { store.suggestName() }
+                .keyboardShortcut("l", modifiers: [.command, .option])
+                .disabled(store.shots.isEmpty || store.suggesting)
+            Button("Show Library in Finder") { library.reveal(library.root) }
         }
         CommandGroup(after: .pasteboard) {
             Divider()
