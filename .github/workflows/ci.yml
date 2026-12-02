@@ -1,0 +1,63 @@
+# Compiles, tests and builds the Mac app on a macOS runner.
+#
+# Why: sessions that write this code (Claude Code on the web, Codex) run on
+# Linux and cannot compile Swift for macOS, so this job is the compile check
+# before a merge. It also runs the unit tests (OCR and PDF output included),
+# builds "Screenshot PDF.app", smoke-tests the bundled `shotpdf` tool, launches
+# the app once and uploads the app (zipped) plus a screenshot of its window.
+#
+# macOS minutes bill at a multiple of Linux minutes, so it runs on pull
+# requests and by hand ("Run workflow"), not again on the merge to main.
+name: CI
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+
+      - name: Unit tests
+        run: swift test
+
+      - name: Build the app
+        run: scripts/build-app.sh
+
+      - name: Smoke test
+        run: scripts/smoke-test.sh
+
+      - name: Package
+        if: always()
+        run: |
+          if [ -d "build/Screenshot PDF.app" ]; then
+            ditto -c -k --keepParent "build/Screenshot PDF.app" "build/Screenshot-PDF.zip"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshot-pdf-${{ github.sha }}
+          path: |
+            build/Screenshot-PDF.zip
+            build/smoke/
+          if-no-files-found: warn
+          retention-days: 14
