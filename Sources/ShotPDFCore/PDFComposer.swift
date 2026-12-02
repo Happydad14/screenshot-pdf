@@ -3,10 +3,12 @@ import CoreText
 import Foundation
 import UniformTypeIdentifiers
 
+/// Compact and Standard keep a screenshot's original PNG whenever it is
+/// already smaller than the JPEG would be.
 public enum ImageQuality: String, CaseIterable, Identifiable {
     /// JPEG 70 %, long edge at most 2400 px: smallest files.
     case compact
-    /// JPEG 85 % at full resolution: sharp text, a fraction of PNG's size.
+    /// JPEG 85 % at full resolution: sharp text, usually well under PNG's size.
     case standard
     /// The original pixels, losslessly compressed: largest files.
     case lossless
@@ -239,9 +241,19 @@ public enum PDFComposer {
             let encoded: Data?
             let isJPEG: Bool
             if let quality = options.quality.jpegQuality {
-                encoded = ImageLoading.flattened(slice, maxLongEdge: options.quality.maxLongEdge)
+                let jpeg = ImageLoading.flattened(slice, maxLongEdge: options.quality.maxLongEdge)
                     .flatMap { ImageLoading.encode($0, as: .jpeg, quality: quality) }
-                isJPEG = true
+                // Flat UI screenshots (few colours, big empty areas) are often
+                // smaller as the original PNG than as JPEG; never make a page
+                // bigger by "compressing" it.
+                if rects.count == 1, ImageLoading.isPNG(source.data),
+                   source.data.count <= (jpeg?.count ?? Int.max) {
+                    encoded = source.data
+                    isJPEG = false
+                } else {
+                    encoded = jpeg
+                    isJPEG = true
+                }
             } else if rects.count == 1, ImageLoading.isPNG(source.data) {
                 encoded = source.data
                 isJPEG = false

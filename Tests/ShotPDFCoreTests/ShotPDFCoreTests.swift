@@ -137,7 +137,8 @@ final class ShotPDFCoreTests: XCTestCase {
     }
 
     func testStandardQualityEmbedsJPEGAndFlattensTransparency() throws {
-        // A window capture: transparent margin around an opaque window.
+        // A window capture: transparent margin around an opaque window full of
+        // photo-like detail, where JPEG beats PNG.
         let image = transparentWindowImage(width: 1200, height: 800)
         let url = folder.appendingPathComponent("jpeg.pdf")
         _ = try PDFComposer.compose([try source("window", image)], to: url)
@@ -147,16 +148,33 @@ final class ShotPDFCoreTests: XCTestCase {
         XCTAssertGreaterThan(pixels[0], 235, "transparent corner renders white, not black")
     }
 
-    func testCompactIsSmallerThanLossless() throws {
-        let image = noisyImage(width: 2000, height: 1400)
-        var compact = ComposeOptions()
-        compact.quality = .compact
-        compact.recognizeText = false
-        var lossless = compact
+    func testPhotoLikeContentShrinksAsJPEG() throws {
+        let image = pixelNoiseImage(width: 1200, height: 900)
+        let (compact, lossless) = try sizes(of: image, lossy: .compact)
+        XCTAssertLessThan(compact, lossless / 2)
+        let (standard, _) = try sizes(of: image, lossy: .standard)
+        XCTAssertLessThan(standard, lossless / 2)
+    }
+
+    func testFlatScreenshotsNeverGrow() throws {
+        // Big flat blocks compress better as PNG than as JPEG; the PNG is kept.
+        let image = blockImage(width: 2000, height: 1400)
+        let (compact, lossless) = try sizes(of: image, lossy: .compact)
+        XCTAssertLessThanOrEqual(compact, lossless)
+        let (standard, _) = try sizes(of: image, lossy: .standard)
+        XCTAssertLessThanOrEqual(standard, lossless)
+    }
+
+    /// PDF sizes for one screenshot at a lossy quality and at lossless.
+    func sizes(of image: CGImage, lossy: ImageQuality) throws -> (Int, Int) {
+        var options = ComposeOptions()
+        options.recognizeText = false
+        options.quality = lossy
+        var lossless = options
         lossless.quality = .lossless
-        let small = try PDFComposer.compose([try source("n", image)], to: folder.appendingPathComponent("c.pdf"), options: compact)
-        let large = try PDFComposer.compose([try source("n", image)], to: folder.appendingPathComponent("l.pdf"), options: lossless)
-        XCTAssertLessThan(small.byteCount, large.byteCount)
+        let a = try PDFComposer.compose([try source("s", image)], to: folder.appendingPathComponent("\(lossy.rawValue).pdf"), options: options)
+        let b = try PDFComposer.compose([try source("s", image)], to: folder.appendingPathComponent("lossless.pdf"), options: lossless)
+        return (a.byteCount, b.byteCount)
     }
 
     func testMarkdownHasOneSectionPerPage() throws {
@@ -229,12 +247,22 @@ final class ShotPDFCoreTests: XCTestCase {
     func transparentWindowImage(width: Int, height: Int) -> CGImage {
         let context = bitmap(width: width, height: height)
         context.clear(CGRect(x: 0, y: 0, width: width, height: height))
-        context.setFillColor(CGColor(red: 0.2, green: 0.3, blue: 0.5, alpha: 1))
-        context.fill(CGRect(x: 100, y: 100, width: width - 200, height: height - 200))
+        context.draw(pixelNoiseImage(width: width - 200, height: height - 200),
+                     in: CGRect(x: 100, y: 100, width: width - 200, height: height - 200))
         return context.makeImage()!
     }
 
-    func noisyImage(width: Int, height: Int) -> CGImage {
+    /// Every pixel random: incompressible for PNG, easy for JPEG.
+    func pixelNoiseImage(width: Int, height: Int) -> CGImage {
+        let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        arc4random_buf(context.data!, width * height * 4)
+        return context.makeImage()!
+    }
+
+    /// 8×8 flat blocks of random colour: very compressible for PNG.
+    func blockImage(width: Int, height: Int) -> CGImage {
         let context = bitmap(width: width, height: height)
         var generator = SystemRandomNumberGenerator()
         for y in stride(from: 0, to: height, by: 8) {
