@@ -12,8 +12,36 @@ file instead of many images.
   screenshot you copy lands in the list without you switching windows.
 - **Reorder** by dragging rows. **Delete** removes the selected rows,
   double-click previews one, and exact duplicates are skipped.
-- **Save PDF… (⌘S)** writes one page per screenshot. Then **drag the PDF icon**
-  from the green bar into a Claude or Codex window, or click **Copy PDF** and paste.
+- **Name it and file it:** pick a folder in the **Library** sidebar, type a
+  name (or let the app suggest one), press **⌘S**. The PDF lands in that
+  folder, e.g. `KKR/KKR - Portfolio 2026-12-02.pdf`. Then **drag it** from the
+  sidebar (or the green bar) into a Claude or Codex window, or **Copy PDF**
+  and paste. **⇧⌘S** saves anywhere else through the usual dialog.
+
+## Library: folders and names
+
+The sidebar is a real folder on disk, by default
+`~/Documents/Screenshot PDFs` (change it in **Settings, ⌘,**), so Finder,
+Claude Code and Codex see exactly what the app shows.
+
+- **Folders:** make as many as you like, nested (e.g. `Sponsors/KKR`,
+  `Companies/Acme`, `Conferences/GGC 2026`). Use **⇧⌘N**, the folder button
+  under the sidebar, or right-click → New Folder Inside.
+- **Filing:** drag PDFs (or whole folders) onto a folder to move them. A PDF
+  dragged in from Finder (e.g. from Downloads) is copied in. Right-click for
+  Open, Copy PDF, Open Text File, Show in Finder, Rename and Move to Trash
+  (recoverable). Double-click opens a PDF.
+- **The text file travels with its PDF:** rename, move or trash a PDF and its
+  `.md` follows. Nothing is ever overwritten; a name clash becomes `Name 2`.
+- **Naming:** the file name is *folder - name date*, e.g.
+  `KKR - Portfolio 2026-12-02.pdf`. The folder part is skipped when the name
+  already starts with it, and both parts can be turned off in Settings. The
+  name field fills itself from the **largest heading in the first
+  screenshot** (read on the Mac); press the wand (⌥⌘L) to re-suggest, or just
+  type. The bottom line always shows the exact file name it will save as.
+- **Screenshots have names too:** right-click a screenshot → Rename. The name
+  labels its page in the PDF's text and in the `.md` file (`## Page 3 — KKR
+  portfolio list`), which helps Claude cite pages.
 
 ## What makes the PDF work well for Claude and Codex
 
@@ -22,7 +50,7 @@ file instead of many images.
 | Searchable text (OCR) | on | Reads each screenshot's text **on the Mac** (Apple Vision; nothing is uploaded) and lays it invisibly over the page, like a scanned PDF. The model gets exact text and numbers as well as the picture. |
 | Also save text as .md | on | Writes the same text next to the PDF (`Name.md`), one section per page, with table rows joined by ` \| `. Codex's documentation mentions image attachments but not PDF reading, so give Codex the `.md` (or both). |
 | Split tall captures | on | Images more than 2.5× taller than wide (scrolling captures) are cut into page-shaped slices with a small overlap; one giant page would be shrunk until its text is unreadable. iPhone and normal Mac screenshots are never split. |
-| Image quality | Standard | Standard is JPEG at 85 %, full resolution: sharp text at a fraction of PNG's size. Compact is JPEG at 70 %, capped at 2400 px. Lossless keeps the original pixels. |
+| Image quality | Standard | Standard is JPEG at 85 %, full resolution: sharp text at a fraction of PNG's size. Compact is JPEG at 70 %, capped at 2400 px. Both keep a screenshot's original PNG when that is already smaller (flat UI often is), so they never make a page bigger. Lossless keeps the original pixels. |
 
 The window warns you if a PDF runs past 100 pages (Claude looks at page
 images only in PDFs of up to 100 pages) or 30 MB (the per-file cap for
@@ -33,7 +61,7 @@ claude.ai Project files).
 You need Xcode, which you already have for the iOS builds. In Terminal:
 
 ```bash
-cd ~/Projects            # or wherever you keep repositories
+cd ~
 git clone https://github.com/Happydad14/screenshot-pdf.git
 cd screenshot-pdf
 scripts/build-app.sh --install
@@ -45,7 +73,7 @@ To pin it to the Dock: right-click its Dock icon → Options → Keep in Dock.
 **Update** after a change has been merged:
 
 ```bash
-cd ~/Projects/screenshot-pdf && git pull && scripts/build-app.sh --install
+cd ~/screenshot-pdf && git pull && scripts/build-app.sh --install
 ```
 
 Or just ask Claude Code on the Mac to "pull and reinstall Screenshot PDF".
@@ -77,8 +105,9 @@ were taken).
 ## Development
 
 Swift Package, macOS 13+. `Sources/ShotPDFCore` is the engine (loading, splitting,
-OCR, PDF writing), `Sources/ScreenshotPDF` the SwiftUI app, `Sources/shotpdf`
-the CLI and `Tests/` the XCTest suite.
+OCR, PDF writing, library file operations, name suggestions),
+`Sources/ScreenshotPDF` the SwiftUI app, `Sources/shotpdf` the CLI and `Tests/`
+the XCTest suite.
 
 ```bash
 swift test                 # unit tests, OCR and PDF output included

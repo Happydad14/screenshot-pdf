@@ -1,5 +1,29 @@
 # Handoff
 
+## 2026-12-02 (later): library sidebar and naming
+
+Bryan asked for "a file organizer and namer with folders". Added:
+
+- **Library sidebar** over a real folder (default `~/Documents/Screenshot PDFs`,
+  Settings ⌘, to change): nested folders, New Folder (⇧⌘N), rename, drag to
+  move (PDFs from outside are copied in), Move to Trash, Open / Copy PDF /
+  Show in Finder, drag a PDF out into a chat. Reloads when the app becomes
+  active, so Finder changes show up.
+- **Saving:** ⌘S saves straight into the selected folder as
+  `<folder> - <name> <yyyy-MM-dd>.pdf` (each part optional; Settings), never
+  overwriting (" 2"); ⇧⌘S keeps the Save dialog.
+- **Naming:** the name field auto-fills from the first screenshot's largest
+  real-word OCR line (`NameSuggester`), never over a typed name; the wand or
+  ⌥⌘L re-suggests. Screenshots can be renamed (right-click), which labels
+  their pages in the text layer's `.md`.
+- The `.md` text file moves, renames and trashes with its PDF.
+
+REBUILD ON THE MAC: `cd ~/screenshot-pdf && git pull && scripts/build-app.sh --install`.
+
+Not done: no PDF bookmarks/outline per screenshot (would need a PDFKit
+rewrite pass; not worth the risk to the JPEG passthrough yet), no tags or
+search across the library.
+
 ## 2026-12-02: first version
 
 Built from scratch in a Claude Code cloud session (Linux, so the first compile
@@ -13,6 +37,7 @@ are split into page-shaped slices. Quality: Standard (JPEG 85 %), Compact (JPEG
 70 %, ≤2400 px), Lossless.
 
 **Bryan's steps:** clone and `scripts/build-app.sh --install` (README → Install).
+Installed at `~/screenshot-pdf` and confirmed opening fine (2026-12-02).
 
 **Decisions worth knowing**
 - Native Swift rather than another Tauri/Vite app: no sync or sign-in is needed,

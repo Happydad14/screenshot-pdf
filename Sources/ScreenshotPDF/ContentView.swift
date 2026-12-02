@@ -8,6 +8,8 @@ struct ContentView: View {
     @State private var preview: Shot?
     @State private var confirmClear = false
     @State private var dropTargeted = false
+    @State private var renaming: Shot.ID?
+    @State private var draftName = ""
 
     var body: some View {
         VStack(spacing: 0) {
@@ -55,6 +57,23 @@ struct ContentView: View {
             Button("Remove All", role: .destructive) { store.clear() }
         }
         .sheet(item: $preview) { shot in PreviewSheet(shot: shot) }
+        .alert("Rename Screenshot", isPresented: renameShown) {
+            TextField("Name", text: $draftName)
+            Button("Rename") { if let id = renaming { store.rename(id, to: draftName) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The name labels its page in the PDF’s text and in the .md file, e.g. “KKR portfolio list”.")
+        }
+    }
+
+    private var renameShown: Binding<Bool> {
+        Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })
+    }
+
+    private func startRename(_ ids: Set<Shot.ID>) {
+        guard ids.count == 1, let id = ids.first, let shot = store.shots.first(where: { $0.id == id }) else { return }
+        draftName = shot.name
+        renaming = id
     }
 
     private var subtitle: String {
@@ -80,6 +99,8 @@ struct ContentView: View {
         .onDeleteCommand { store.remove(store.selection) }
         .contextMenu(forSelectionType: Shot.ID.self) { ids in
             Button("Preview") { showPreview(ids) }
+                .disabled(ids.count != 1)
+            Button("Rename…") { startRename(ids) }
                 .disabled(ids.count != 1)
             Button(ids.count > 1 ? "Remove \(ids.count) Screenshots" : "Remove") { store.remove(ids) }
         } primaryAction: { ids in
@@ -161,8 +182,10 @@ struct EmptyState: View {
                       systemImage: "hand.draw")
                 Label("Turn on Collect, then press ⌃⇧⌘4 as often as you like: each one lands here",
                       systemImage: "record.circle")
-                Label("Drag rows to reorder · Delete removes · double-click previews",
+                Label("Drag rows to reorder · Delete removes · double-click previews · right-click renames",
                       systemImage: "arrow.up.arrow.down")
+                Label("Pick a folder in the sidebar, name the batch, ⌘S: it’s filed there",
+                      systemImage: "folder")
             }
             .foregroundStyle(.secondary)
             HStack {
@@ -203,6 +226,7 @@ struct CollectingBanner: View {
 @MainActor
 struct BottomBar: View {
     @EnvironmentObject private var store: ShotStore
+    @EnvironmentObject private var library: LibraryStore
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -222,19 +246,49 @@ struct BottomBar: View {
                 .help("Standard: sharp, small. Compact: smallest file. Lossless: original pixels, largest file.")
             }
             .toggleStyle(.checkbox)
-            HStack(spacing: 12) {
-                status
-                Spacer()
+            HStack(spacing: 10) {
+                Label(library.saveFolderPath, systemImage: "folder")
+                    .lineLimit(1)
+                    .truncationMode(.head)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: 260, alignment: .leading)
+                    .help("Saves into the folder selected in the sidebar")
+                TextField("Name, e.g. Portfolio", text: $store.batchName)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(minWidth: 160, maxWidth: 300)
+                    .onSubmit { store.save() }
+                Button {
+                    store.suggestName()
+                } label: {
+                    if store.suggesting {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "wand.and.stars")
+                    }
+                }
+                .buttonStyle(.borderless)
+                .disabled(store.shots.isEmpty || store.suggesting)
+                .help("Suggest a name from the heading in the first screenshot (⌥⌘L)")
+                Spacer(minLength: 8)
                 Button {
                     store.save()
                 } label: {
-                    Label("Save PDF…", systemImage: "doc.richtext")
+                    Label("Save PDF", systemImage: "doc.richtext")
                         .padding(.horizontal, 6)
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .disabled(store.shots.isEmpty || store.progress != nil)
-                .help("Save the screenshots, in this order, as one PDF (⌘S)")
+                .help("Save into the selected folder (⌘S). ⇧⌘S saves somewhere else.")
+            }
+            HStack(spacing: 12) {
+                status
+                Spacer()
+                Text("Saves as “\(library.fileName(for: store.batchName)).pdf”")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             }
         }
         .padding(14)
@@ -271,6 +325,17 @@ struct BottomBar: View {
 struct SavedBanner: View {
     let saved: SavedPDF
     @EnvironmentObject private var store: ShotStore
+    @EnvironmentObject private var library: LibraryStore
+
+    private func renameSaved() {
+        library.refresh()
+        if let node = library.node(saved.url.path) {
+            library.renameTarget = node
+            store.lastSaved = nil
+        } else {
+            store.flash("Rename it in Finder: it was saved outside the library")
+        }
+    }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -289,6 +354,7 @@ struct SavedBanner: View {
             Spacer(minLength: 8)
             Button("Show in Finder") { store.revealSaved() }
             Button("Open") { store.openSaved() }
+            Button("Rename…") { renameSaved() }
             Button("Copy PDF") { store.copySaved() }
                 .help("Put the PDF on the clipboard as a file, then paste it into a chat")
             Button("New Batch") { store.clear() }

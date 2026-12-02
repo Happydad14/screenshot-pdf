@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 
 struct Shot: Identifiable {
     let id = UUID()
-    let name: String
+    var name: String
     let data: Data
     let pixelWidth: Int
     let pixelHeight: Int
@@ -40,6 +40,10 @@ final class ShotStore: ObservableObject {
     @Published var progress: WorkProgress?
     @Published var lastSaved: SavedPDF?
     @Published var notice: String?
+    /// The PDF's name as typed (or suggested); the folder and date are added
+    /// around it (see `LibraryStore.fileName(for:)`).
+    @Published var batchName = ""
+    @Published var suggesting = false
     @Published var collecting = false {
         didSet {
             if collecting { startCollecting() } else { stopCollecting() }
@@ -103,9 +107,11 @@ final class ShotStore: ObservableObject {
             }
         }
         if !fresh.isEmpty {
+            let wasEmpty = shots.isEmpty
             let position = min(max(index ?? shots.count, 0), shots.count)
             shots.insert(contentsOf: fresh, at: position)
             lastSaved = nil
+            if wasEmpty && batchName.isEmpty { suggestName(automatic: true) }
         }
         var notes: [String] = []
         if duplicates > 0 { notes.append("Skipped \(duplicates) already in the list") }
@@ -176,6 +182,13 @@ final class ShotStore: ObservableObject {
         lastSaved = nil
     }
 
+    func rename(_ id: Shot.ID, to name: String) {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, let index = shots.firstIndex(where: { $0.id == id }) else { return }
+        shots[index].name = clean
+        lastSaved = nil
+    }
+
     func move(from offsets: IndexSet, to destination: Int) {
         shots.move(fromOffsets: offsets, toOffset: destination)
         lastSaved = nil
@@ -185,6 +198,36 @@ final class ShotStore: ObservableObject {
         shots.removeAll()
         selection.removeAll()
         lastSaved = nil
+        batchName = ""
+    }
+
+    // MARK: Naming
+
+    /// Fills the name from the first screenshot's largest real words (usually
+    /// the page or company heading), read on device. Automatic suggestions
+    /// never overwrite a name you typed.
+    func suggestName(automatic: Bool = false) {
+        guard !suggesting else { return }
+        let candidates = shots.prefix(3).map(\.data)
+        guard !candidates.isEmpty else { return }
+        suggesting = true
+        Task.detached(priority: .userInitiated) {
+            var suggestion: String?
+            for data in candidates {
+                suggestion = NameSuggester.suggest(forImageData: data)
+                if suggestion != nil { break }
+            }
+            let found = suggestion
+            await MainActor.run {
+                let store = ShotStore.shared
+                store.suggesting = false
+                if let found {
+                    if !automatic || store.batchName.isEmpty { store.batchName = found }
+                } else if !automatic {
+                    store.flash("No clear title in the first screenshots; type a name")
+                }
+            }
+        }
     }
 
     // MARK: ⌘V
@@ -245,22 +288,37 @@ final class ShotStore: ObservableObject {
 
     // MARK: Saving
 
+    /// ⌘S: straight into the folder selected in the library sidebar, named
+    /// from the name field. Never overwrites: a clash becomes "Name 2".
     func save() {
         guard !shots.isEmpty, progress == nil else { return }
+        let library = LibraryStore.shared
+        let folder = library.saveFolder
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        } catch {
+            flash("Can’t use the folder “\(folder.lastPathComponent)”: \(error.localizedDescription)", seconds: 8)
+            return
+        }
+        let url = Library.uniqueURL(base: library.fileName(for: batchName), ext: "pdf", in: folder, alsoFree: ["md"])
+        compose(to: url)
+    }
+
+    /// ⇧⌘S: anywhere, through the standard Save dialog.
+    func saveAs() {
+        guard !shots.isEmpty, progress == nil else { return }
         let panel = NSSavePanel()
-        panel.title = "Save PDF"
+        panel.title = "Save PDF As"
         panel.allowedContentTypes = [.pdf]
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false
-        panel.nameFieldStringValue = Self.defaultName() + ".pdf"
-        if let folder = UserDefaults.standard.string(forKey: "lastSaveFolder") {
-            panel.directoryURL = URL(fileURLWithPath: folder, isDirectory: true)
-        } else {
-            panel.directoryURL = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
-        }
+        panel.nameFieldStringValue = LibraryStore.shared.fileName(for: batchName) + ".pdf"
+        panel.directoryURL = LibraryStore.shared.saveFolder
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        UserDefaults.standard.set(url.deletingLastPathComponent().path, forKey: "lastSaveFolder")
+        compose(to: url)
+    }
 
+    private func compose(to url: URL) {
         let sources = shots.map { SourceImage(name: $0.name, data: $0.data) }
         var options = ComposeOptions()
         options.title = url.deletingPathExtension().lastPathComponent
@@ -288,6 +346,7 @@ final class ShotStore: ObservableObject {
                 await MainActor.run {
                     ShotStore.shared.progress = nil
                     ShotStore.shared.lastSaved = saved
+                    LibraryStore.shared.refresh()
                 }
             } catch {
                 await MainActor.run {
@@ -296,12 +355,6 @@ final class ShotStore: ObservableObject {
                 }
             }
         }
-    }
-
-    static func defaultName() -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd HH.mm"
-        return "Screenshots \(formatter.string(from: Date()))"
     }
 
     func revealSaved() {
@@ -320,8 +373,14 @@ final class ShotStore: ObservableObject {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.writeObjects([saved.url as NSURL])
-        lastChangeCount = pasteboard.changeCount
+        ignoreClipboardChange()
         flash("PDF copied: paste it into Claude or Codex")
+    }
+
+    /// Called after this app writes to the clipboard, so Collect doesn't
+    /// treat that as something to add.
+    func ignoreClipboardChange() {
+        lastChangeCount = NSPasteboard.general.changeCount
     }
 
     func flash(_ message: String, seconds: Double = 4) {
