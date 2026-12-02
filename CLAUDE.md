@@ -1,0 +1,48 @@
+# Claude Code instructions
+
+(Identical to `AGENTS.md`; keep them in step.)
+
+## What this is
+
+Screenshot PDF is a small native Mac app (SwiftUI, Swift Package, macOS 13+)
+that collects screenshots and saves them as one searchable PDF, plus an
+optional Markdown file of the recognised text, for Bryan to hand to Claude
+Code or Codex. Bryan uses the PDF to feed his coverage desk app
+(`Happydad14/pe-portfolio-viewer`). Read `README.md` for features and
+install, and `HANDOFF.md` for the latest state.
+
+- `Sources/ShotPDFCore/`: the engine. `ImageLoading` (decode, EXIF rotation,
+  thumbnails, digest), `PageSplitter` (tall captures → page slices),
+  `TextRecognition` (Apple Vision OCR, reading order), `PDFComposer` (parallel
+  prepare, then pages written in order, invisible text layer, Markdown).
+- `Sources/ScreenshotPDF/`: the app. `ShotStore` (state, ⌘V key monitor,
+  Collect clipboard polling, save), `PasteboardReader`, `ContentView`.
+- `Sources/shotpdf/`: the CLI twin (`-o`, `--inspect`).
+- `scripts/build-app.sh [--install]`: builds and ad-hoc signs
+  `build/Screenshot PDF.app` and stamps the commit into Info.plist (shown in
+  the window footer).
+
+## Rules
+
+- **No secrets, no network.** Everything, OCR included, runs on the Mac.
+  Screenshots and their text are CRM-adjacent content: never commit sample
+  screenshots or generated PDFs.
+- **There is no over-the-air update.** A merge changes nothing on the Mac until
+  Bryan rebuilds. In the handoff, say **REBUILD ON THE MAC**:
+  `cd ~/Projects/screenshot-pdf && git pull && scripts/build-app.sh --install`
+  (adjust the path to wherever the clone lives).
+- **CI is the compile check.** Linux sessions cannot build this. Open a PR, wait
+  for the "CI" workflow (macOS runner: tests, app build, smoke test) to be
+  green, then **merge it yourself** (squash, trailer kept). Bryan does not
+  review PRs. Never merge on red. macOS minutes are expensive, so do not add
+  push triggers.
+- **Never schedule recurring check-ins or PR-watch wake-ups.** One check of the
+  CI run, then stop.
+- End every commit message with the model trailer:
+  `Co-Authored-By: <agent/model name> <noreply@anthropic.com>` (Codex: its own).
+
+## Verify
+
+```bash
+swift test && scripts/build-app.sh && scripts/smoke-test.sh   # on a Mac or in CI
+```
