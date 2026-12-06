@@ -144,6 +144,16 @@ public enum ImageLoading {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
+    /// The usual file extension for the image format of `data` ("png",
+    /// "jpeg", "heic", "tiff"…), or nil when it isn't an image.
+    public static func fileExtension(for data: Data) -> String? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let identifier = CGImageSourceGetType(source) as String?,
+              let type = UTType(identifier)
+        else { return nil }
+        return type.preferredFilenameExtension
+    }
+
     /// True for files whose extension names an image type.
     public static func isImageFile(_ url: URL) -> Bool {
         guard let type = UTType(filenameExtension: url.pathExtension.lowercased()) else { return false }

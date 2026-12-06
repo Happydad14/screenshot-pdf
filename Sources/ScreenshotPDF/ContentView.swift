@@ -7,25 +7,23 @@ struct ContentView: View {
     @EnvironmentObject private var store: ShotStore
     @State private var preview: Shot?
     @State private var confirmClear = false
-    @State private var dropTargeted = false
     @State private var renaming: Shot.ID?
     @State private var draftName = ""
 
     var body: some View {
         VStack(spacing: 0) {
             if store.collecting { CollectingBanner() }
+            // The table is always there (transparent when empty) so it takes
+            // every drop; the empty state shows through underneath.
             ZStack {
                 if store.shots.isEmpty {
-                    EmptyState(targeted: dropTargeted)
-                } else {
-                    shotList
+                    EmptyState(targeted: store.dropTargeted)
                 }
+                ShotTable(store: store,
+                          onPreview: { id in preview = store.shots.first { $0.id == id } },
+                          onRename: { id in startRename([id]) })
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .onDrop(of: ShotStore.dropTypes, isTargeted: $dropTargeted) { providers in
-                store.add(providers: providers)
-                return true
-            }
             Divider()
             BottomBar()
         }
@@ -82,91 +80,13 @@ struct ContentView: View {
         let pages = store.pageCount
         return "\(count) screenshot\(count == 1 ? "" : "s") → \(pages) page\(pages == 1 ? "" : "s")"
     }
-
-    private var shotList: some View {
-        List(selection: $store.selection) {
-            ForEach(Array(store.shots.enumerated()), id: \.element.id) { index, shot in
-                ShotRow(number: index + 1, shot: shot, pages: store.pageCount(for: shot)) {
-                    store.remove([shot.id])
-                }
-                .tag(shot.id)
-            }
-            .onMove { store.move(from: $0, to: $1) }
-            .onInsert(of: ShotStore.dropTypes) { index, providers in
-                store.add(providers: providers, at: index)
-            }
-        }
-        .onDeleteCommand { store.remove(store.selection) }
-        .contextMenu(forSelectionType: Shot.ID.self) { ids in
-            Button("Preview") { showPreview(ids) }
-                .disabled(ids.count != 1)
-            Button("Rename…") { startRename(ids) }
-                .disabled(ids.count != 1)
-            Button(ids.count > 1 ? "Remove \(ids.count) Screenshots" : "Remove") { store.remove(ids) }
-        } primaryAction: { ids in
-            showPreview(ids)
-        }
-    }
-
-    private func showPreview(_ ids: Set<Shot.ID>) {
-        guard ids.count == 1, let id = ids.first else { return }
-        preview = store.shots.first { $0.id == id }
-    }
 }
 
-@MainActor
-struct ShotRow: View {
-    let number: Int
-    let shot: Shot
-    let pages: Int
-    let onRemove: () -> Void
-
-    var body: some View {
-        HStack(spacing: 14) {
-            Text("\(number)")
-                .font(.system(.body, design: .rounded).weight(.semibold))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .frame(width: 30, alignment: .trailing)
-            Image(nsImage: shot.thumbnail)
-                .resizable()
-                .interpolation(.high)
-                .aspectRatio(contentMode: .fit)
-                .frame(width: 132, height: 84)
-                .background(Color(nsColor: .controlBackgroundColor))
-                .clipShape(RoundedRectangle(cornerRadius: 4))
-                .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.secondary.opacity(0.25)))
-            VStack(alignment: .leading, spacing: 3) {
-                Text(shot.name)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 8)
-            Button(action: onRemove) {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.title3)
-                    .foregroundStyle(.secondary)
-            }
-            .buttonStyle(.borderless)
-            .help("Remove from the list")
-        }
-        .padding(.vertical, 4)
-    }
-
-    private var detail: String {
-        var text = "\(shot.pixelWidth) × \(shot.pixelHeight) px · \(ByteCountFormatter.string(fromByteCount: Int64(shot.data.count), countStyle: .file))"
-        if pages > 1 { text += " · splits into \(pages) pages" }
-        return text
-    }
-}
-
+/// What the empty list shows. It sits under the (transparent) table, which
+/// takes the drops, so it has no buttons of its own: the toolbar has them.
 @MainActor
 struct EmptyState: View {
     let targeted: Bool
-    @EnvironmentObject private var store: ShotStore
 
     var body: some View {
         VStack(spacing: 18) {
@@ -178,21 +98,19 @@ struct EmptyState: View {
             VStack(alignment: .leading, spacing: 10) {
                 Label("⌘V adds what you copied: a screenshot, an image, or files copied in Finder",
                       systemImage: "doc.on.clipboard")
-                Label("Drag in files, a folder, or the thumbnail that appears after a screenshot",
+                Label("Drag in files, a folder, the thumbnail that appears after a screenshot, or screenshots from the library",
                       systemImage: "hand.draw")
-                Label("Turn on Collect, then press ⌃⇧⌘4 as often as you like: each one lands here",
+                Label("Turn on Collect (toolbar), then press ⌃⇧⌘4 as often as you like: each one lands here",
                       systemImage: "record.circle")
-                Label("Drag rows to reorder · Delete removes · double-click previews · right-click renames",
+                Label("Drag rows to reorder, onto a folder on the left to file them, or out into a chat",
                       systemImage: "arrow.up.arrow.down")
-                Label("Pick a folder in the sidebar, name the batch, ⌘S: it’s filed there",
+                Label("Pick a folder in the sidebar, name the batch, ⌘S: the PDF is filed there",
                       systemImage: "folder")
             }
             .foregroundStyle(.secondary)
-            HStack {
-                Button("Add Files…") { store.chooseFiles() }
-                Button("Start Collecting") { store.collecting = true }
-            }
-            .controlSize(.large)
+            Text("Delete removes · Space or double-click previews · right-click renames")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
         }
         .padding(40)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

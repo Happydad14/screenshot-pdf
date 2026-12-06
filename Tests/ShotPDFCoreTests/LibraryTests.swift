@@ -160,6 +160,82 @@ final class LibraryTests: XCTestCase {
         XCTAssertFalse(exists("Gone.md"))
     }
 
+    // MARK: Screenshots in the library
+
+    func testScanListsScreenshotsBesidePDFs() throws {
+        try Library.createFolder(named: "KKR", in: root)
+        let old = try touch("Old shot.png")
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3600)], ofItemAtPath: old.path)
+        try touch("Deck.pdf")
+        try touch("Deck.md")
+        try touch("photo.JPG")
+        try touch("notes.txt")
+        let nodes = Library.scan(root)
+        XCTAssertEqual(nodes.first?.kind, .folder)
+        XCTAssertEqual(Set(nodes.dropFirst().map(\.name)), ["Deck", "photo", "Old shot"])
+        XCTAssertEqual(nodes.last?.name, "Old shot", "files newest first")
+        XCTAssertEqual(nodes.first { $0.name == "Deck" }?.kind, .pdf)
+        XCTAssertEqual(nodes.first { $0.name == "photo" }?.kind, .image)
+        XCTAssertFalse(nodes.contains { $0.url.pathExtension == "md" || $0.url.pathExtension == "txt" })
+    }
+
+    func testScreenshotsNeverTakeAPDFsTextFile() throws {
+        let folder = try Library.createFolder(named: "KKR", in: root)
+        try touch("Logo.pdf")
+        try touch("Logo.md")
+        let image = try touch("Logo.png")
+        let renamed = try Library.rename(image, to: "Header")
+        XCTAssertEqual(renamed.lastPathComponent, "Header.png")
+        XCTAssertTrue(exists("Logo.md"), "the PDF keeps its text file")
+        XCTAssertFalse(exists("Header.md"))
+        try Library.move(renamed, into: folder)
+        XCTAssertTrue(exists("KKR/Header.png"))
+        XCTAssertTrue(exists("Logo.md"))
+        try Library.trash(root.appendingPathComponent("KKR/Header.png"))
+        XCTAssertTrue(exists("Logo.md"))
+    }
+
+    func testAddImageKeepsTheNameAndFormatAndNeverOverwrites() throws {
+        let png = try XCTUnwrap(ImageLoading.encode(smallImage(), as: .png))
+        let jpeg = try XCTUnwrap(ImageLoading.encode(smallImage(), as: .jpeg, quality: 0.8))
+        let first = try Library.addImage(png, named: "Screenshot 2026-12-06 at 10.15.32.png", into: root)
+        XCTAssertEqual(first.lastPathComponent, "Screenshot 2026-12-06 at 10.15.32.png")
+        let second = try Library.addImage(png, named: "Screenshot 2026-12-06 at 10.15.32.png", into: root)
+        XCTAssertEqual(second.lastPathComponent, "Screenshot 2026-12-06 at 10.15.32 2.png")
+        XCTAssertEqual(try Library.addImage(jpeg, named: "Pasted 10.15.32", into: root).lastPathComponent,
+                       "Pasted 10.15.32.jpeg")
+        XCTAssertEqual(try Library.addImage(png, named: "  ", into: root).lastPathComponent, "Screenshot.png")
+        XCTAssertEqual(try Library.addImage(png, named: "Q3/Q4 chart", into: root).lastPathComponent, "Q3-Q4 chart.png")
+        XCTAssertEqual(try Data(contentsOf: first), png)
+    }
+
+    func testImageBaseName() {
+        XCTAssertEqual(Library.imageBaseName("Screenshot 2026-12-06 at 10.15.32.png"), "Screenshot 2026-12-06 at 10.15.32")
+        XCTAssertEqual(Library.imageBaseName("photo.HEIC"), "photo")
+        XCTAssertEqual(Library.imageBaseName("Pasted 10.15.32"), "Pasted 10.15.32")
+        XCTAssertEqual(Library.imageBaseName("v2.1 notes"), "v2.1 notes")
+        XCTAssertEqual(Library.imageBaseName(".png"), ".png")
+    }
+
+    func testCopyInTakesAWholeFolder() throws {
+        let outside = FileManager.default.temporaryDirectory.appendingPathComponent("outside-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: outside) }
+        try Data("x".utf8).write(to: outside.appendingPathComponent("a.png"))
+        let copy = try Library.copyIn(outside, into: root)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: copy.appendingPathComponent("a.png").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: outside.appendingPathComponent("a.png").path))
+        let again = try Library.copyIn(outside, into: root)
+        XCTAssertEqual(again.lastPathComponent, outside.lastPathComponent + " 2")
+        let inner = try Library.createFolder(named: "Inner", in: copy)
+        XCTAssertThrowsError(try Library.copyIn(copy, into: inner)) { error in
+            XCTAssertEqual(error as? LibraryError, .intoItself)
+        }
+        XCTAssertTrue(Library.isImportable(outside))
+        XCTAssertTrue(Library.isImportable(outside.appendingPathComponent("a.png")))
+        XCTAssertFalse(Library.isImportable(root.appendingPathComponent("notes.txt")))
+    }
+
     // MARK: Name suggestions
 
     func testSuggesterPrefersTheBiggestRealWords() {
@@ -191,6 +267,15 @@ final class LibraryTests: XCTestCase {
 
     func exists(_ relative: String) -> Bool {
         FileManager.default.fileExists(atPath: root.appendingPathComponent(relative).path)
+    }
+
+    func smallImage() -> CGImage {
+        let context = CGContext(data: nil, width: 40, height: 30, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.setFillColor(CGColor(red: 0.2, green: 0.4, blue: 0.8, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 40, height: 30))
+        return context.makeImage()!
     }
 
     func headingImage(heading: String, body: [String]) -> CGImage {

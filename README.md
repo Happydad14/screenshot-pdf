@@ -11,12 +11,17 @@ file instead of many images.
   **Collect**: switch it on, then press **⌃⇧⌘4** as often as you like. Every
   screenshot you copy lands in the list without you switching windows.
 - **Reorder** by dragging rows. **Delete** removes the selected rows,
-  double-click previews one, and exact duplicates are skipped.
+  double-click or Space previews one, and exact duplicates are skipped.
 - **Name it and file it:** pick a folder in the **Library** sidebar, type a
   name (or let the app suggest one), press **⌘S**. The PDF lands in that
   folder, e.g. `KKR/KKR - Portfolio 2026-12-02.pdf`. Then **drag it** from the
   sidebar (or the green bar) into a Claude or Codex window, or **Copy PDF**
   and paste. **⇧⌘S** saves anywhere else through the usual dialog.
+- **File the screenshots themselves:** drag rows from the list onto a folder
+  in the sidebar and the images are saved there (the list keeps them, and
+  that folder becomes where ⌘S saves the PDF). Screenshots dragged in from
+  Finder or straight from the floating thumbnail land in a folder the same
+  way.
 
 ## Library: folders and names
 
@@ -27,10 +32,16 @@ Claude Code and Codex see exactly what the app shows.
 - **Folders:** make as many as you like, nested (e.g. `Sponsors/KKR`,
   `Companies/Acme`, `Conferences/GGC 2026`). Use **⇧⌘N**, the folder button
   under the sidebar, or right-click → New Folder Inside.
-- **Filing:** drag PDFs (or whole folders) onto a folder to move them. A PDF
-  dragged in from Finder (e.g. from Downloads) is copied in. Right-click for
-  Open, Copy PDF, Open Text File, Show in Finder, Rename and Move to Trash
-  (recoverable). Double-click opens a PDF.
+- **Filing:** the library holds PDFs and screenshots. Drag either (or whole
+  folders) onto a folder to move them; hold ⌥ to copy. Screenshots dragged
+  from the list, from Finder or from the floating thumbnail after ⌘⇧4, and
+  PDFs from Finder (e.g. Downloads), are copied in. Right-click for Open,
+  Copy PDF, Open Text File, Show in Finder, Rename and Move to Trash
+  (recoverable; ⌘⌫ too). Double-click opens a file.
+- **Back into a PDF:** drag screenshots from the library into the list, or
+  right-click a screenshot (**Add to the List**) or a folder (**Add Its
+  Screenshots to the List**, in name order, which for screenshots is the
+  order they were taken).
 - **The text file travels with its PDF:** rename, move or trash a PDF and its
   `.md` follows. Nothing is ever overwritten; a name clash becomes `Name 2`.
 - **Naming:** the file name is *folder - name date*, e.g.
@@ -117,4 +128,13 @@ scripts/smoke-test.sh      # end-to-end check of the built bundle
 
 The "CI" GitHub Actions workflow runs all three on a macOS runner for every
 pull request. Linux sessions (Claude Code on the web, Codex) cannot compile
-Swift for macOS, so that run is the compile check.
+Swift for macOS, so that run is the compile check. In CI the smoke test also
+runs `scripts/drag-test.swift`, which drags with the real pointer (list →
+folder, Finder file → folder, screenshot-thumbnail promise → library and
+list, library → list and folder, reorder) and checks the results; locally it
+runs only with `DRAG_TEST=1`, since it repoints the app at a test library.
+
+Drag and drop lives in AppKit (`LibraryOutline` is an NSOutlineView,
+`ShotTable` an NSTableView). SwiftUI's `List` doesn't reliably take drops on
+its rows on macOS, which is why the first library build bounced screenshots
+dropped on a folder.

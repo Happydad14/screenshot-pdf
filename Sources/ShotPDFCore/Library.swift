@@ -1,23 +1,30 @@
 import Foundation
+import UniformTypeIdentifiers
 
-/// A folder or a saved PDF in the library (a plain folder on disk).
+/// A folder, a saved PDF or a screenshot in the library (a plain folder on disk).
 public struct LibraryNode: Identifiable, Hashable {
+    public enum Kind: Hashable {
+        case folder, pdf, image
+    }
+
     public var id: String { url.path }
     public let url: URL
-    public let isFolder: Bool
+    public let kind: Kind
     /// A PDF whose recognised-text file (`Name.md`) sits next to it.
     public let hasText: Bool
     public let modified: Date
     /// Folders only (empty for an empty folder); nil for files.
     public let children: [LibraryNode]?
 
+    public var isFolder: Bool { kind == .folder }
+
     public var name: String {
         isFolder ? url.lastPathComponent : url.deletingPathExtension().lastPathComponent
     }
 
-    public init(url: URL, isFolder: Bool, hasText: Bool, modified: Date, children: [LibraryNode]?) {
+    public init(url: URL, kind: Kind, hasText: Bool, modified: Date, children: [LibraryNode]?) {
         self.url = url
-        self.isFolder = isFolder
+        self.kind = kind
         self.hasText = hasText
         self.modified = modified
         self.children = children
@@ -41,8 +48,9 @@ public enum LibraryError: LocalizedError, Equatable {
 }
 
 /// The library is an ordinary folder tree, so Finder, Claude Code and Codex
-/// see exactly what the app shows. A PDF's `.md` text file always travels
-/// with it: renamed, moved, copied and trashed together.
+/// see exactly what the app shows. It holds PDFs and screenshots. A PDF's
+/// `.md` text file always travels with it: renamed, moved, copied and
+/// trashed together.
 public enum Library {
     public static func defaultRoot() -> URL {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
@@ -52,7 +60,8 @@ public enum Library {
 
     // MARK: Reading
 
-    /// Folders first (A–Z), then PDFs (newest first). Other files are left out.
+    /// Folders first (A–Z), then PDFs and screenshots (newest first). Other
+    /// files (the PDFs' `.md` text files among them) are left out.
     public static func scan(_ folder: URL, depth: Int = 0) -> [LibraryNode] {
         let keys: [URLResourceKey] = [.isDirectoryKey, .isPackageKey, .contentModificationDateKey]
         let items = (try? FileManager.default.contentsOfDirectory(
@@ -66,10 +75,12 @@ public enum Library {
             if values?.isDirectory == true {
                 if values?.isPackage == true { continue }
                 let children = depth < 12 ? scan(item, depth: depth + 1) : []
-                folders.append(LibraryNode(url: item, isFolder: true, hasText: false, modified: modified, children: children))
-            } else if item.pathExtension.lowercased() == "pdf" {
+                folders.append(LibraryNode(url: item, kind: .folder, hasText: false, modified: modified, children: children))
+            } else if isPDF(item) {
                 let text = item.deletingPathExtension().appendingPathExtension("md").lastPathComponent.lowercased()
-                files.append(LibraryNode(url: item, isFolder: false, hasText: names.contains(text), modified: modified, children: nil))
+                files.append(LibraryNode(url: item, kind: .pdf, hasText: names.contains(text), modified: modified, children: nil))
+            } else if ImageLoading.isImageFile(item) {
+                files.append(LibraryNode(url: item, kind: .image, hasText: false, modified: modified, children: nil))
             }
         }
         folders.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -87,6 +98,16 @@ public enum Library {
 
     public static func contains(_ url: URL, root: URL) -> Bool {
         url.standardizedFileURL.path.hasPrefix(root.standardizedFileURL.path + "/")
+    }
+
+    public static func isPDF(_ url: URL) -> Bool {
+        url.pathExtension.lowercased() == "pdf"
+    }
+
+    /// What can be filed in the library: PDFs, screenshots (any image) and
+    /// folders.
+    public static func isImportable(_ url: URL) -> Bool {
+        isPDF(url) || ImageLoading.isImageFile(url) || isFolder(url)
     }
 
     // MARK: Naming
@@ -155,6 +176,25 @@ public enum Library {
         pdf.deletingPathExtension().appendingPathExtension("md")
     }
 
+    /// A PDF's text file, when it has one. Screenshots have none, even when
+    /// a `.md` of the same name happens to sit next to them.
+    static func existingSidecar(of url: URL) -> URL? {
+        guard isPDF(url) else { return nil }
+        let text = sidecar(of: url)
+        return FileManager.default.fileExists(atPath: text.path) ? text : nil
+    }
+
+    /// "Screenshot 2026-12-06 at 10.15.32.png" → "Screenshot 2026-12-06 at
+    /// 10.15.32"; names without an image extension are kept whole.
+    public static func imageBaseName(_ name: String) -> String {
+        guard let dot = name.lastIndex(of: "."), dot > name.startIndex else { return name }
+        let ext = String(name[name.index(after: dot)...]).lowercased()
+        guard !ext.isEmpty, !ext.contains(" "),
+              let type = UTType(filenameExtension: ext), type.conforms(to: .image)
+        else { return name }
+        return String(name[..<dot])
+    }
+
     static func isFolder(_ url: URL) -> Bool {
         (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
     }
@@ -188,19 +228,19 @@ public enum Library {
         if !caseOnly && fileManager.fileExists(atPath: target.path) {
             throw LibraryError.alreadyExists(target.lastPathComponent)
         }
-        if !folder, fileManager.fileExists(atPath: sidecar(of: url).path), !caseOnly,
-           fileManager.fileExists(atPath: sidecar(of: target).path) {
+        let text = folder ? nil : existingSidecar(of: url)
+        if text != nil, !caseOnly, fileManager.fileExists(atPath: sidecar(of: target).path) {
             throw LibraryError.alreadyExists(sidecar(of: target).lastPathComponent)
         }
         try moveAllowingCaseChange(url, to: target)
-        if !folder, fileManager.fileExists(atPath: sidecar(of: url).path) {
-            try moveAllowingCaseChange(sidecar(of: url), to: sidecar(of: target))
+        if let text {
+            try moveAllowingCaseChange(text, to: sidecar(of: target))
         }
         return target
     }
 
-    /// Moves a folder or PDF (with its text file) into `folder`, adding " 2"
-    /// to the name if something there already has it.
+    /// Moves a folder, PDF (with its text file) or screenshot into `folder`,
+    /// adding " 2" to the name if something there already has it.
     @discardableResult
     public static func move(_ url: URL, into folder: URL) throws -> URL {
         guard isFolder(folder) else { throw LibraryError.notAFolder(folder.lastPathComponent) }
@@ -215,35 +255,57 @@ public enum Library {
             try FileManager.default.moveItem(at: url, to: target)
             return target
         }
+        let text = existingSidecar(of: url)
         let target = uniqueURL(base: url.deletingPathExtension().lastPathComponent, ext: url.pathExtension,
-                               in: folder, alsoFree: ["md"])
+                               in: folder, alsoFree: isPDF(url) ? ["md"] : [])
         try FileManager.default.moveItem(at: url, to: target)
-        if FileManager.default.fileExists(atPath: sidecar(of: url).path) {
-            try FileManager.default.moveItem(at: sidecar(of: url), to: sidecar(of: target))
+        if let text {
+            try FileManager.default.moveItem(at: text, to: sidecar(of: target))
         }
         return target
     }
 
-    /// Copies a PDF from outside the library in (its text file too, if any),
-    /// leaving the original where it was.
+    /// Copies a PDF (with its text file), a screenshot or a whole folder into
+    /// `folder`, leaving the original where it was.
     @discardableResult
     public static func copyIn(_ url: URL, into folder: URL) throws -> URL {
         guard isFolder(folder) else { throw LibraryError.notAFolder(folder.lastPathComponent) }
+        if isFolder(url) {
+            let source = url.standardizedFileURL.path
+            let destination = folder.standardizedFileURL.path
+            if destination == source || destination.hasPrefix(source + "/") { throw LibraryError.intoItself }
+            let target = uniqueFolderURL(base: url.lastPathComponent, in: folder)
+            try FileManager.default.copyItem(at: url, to: target)
+            return target
+        }
+        let text = existingSidecar(of: url)
         let target = uniqueURL(base: url.deletingPathExtension().lastPathComponent, ext: url.pathExtension,
-                               in: folder, alsoFree: ["md"])
+                               in: folder, alsoFree: isPDF(url) ? ["md"] : [])
         try FileManager.default.copyItem(at: url, to: target)
-        if FileManager.default.fileExists(atPath: sidecar(of: url).path) {
-            try FileManager.default.copyItem(at: sidecar(of: url), to: sidecar(of: target))
+        if let text {
+            try FileManager.default.copyItem(at: text, to: sidecar(of: target))
         }
         return target
     }
 
-    /// Moves to the Trash (recoverable), with the text file.
+    /// Writes image bytes (a screenshot from the list, an image dragged from
+    /// a browser) into `folder` as a file called `name`, never overwriting.
+    @discardableResult
+    public static func addImage(_ data: Data, named name: String, into folder: URL) throws -> URL {
+        guard isFolder(folder) else { throw LibraryError.notAFolder(folder.lastPathComponent) }
+        let ext = ImageLoading.fileExtension(for: data) ?? "png"
+        var base = sanitize(imageBaseName(name))
+        if base.isEmpty { base = "Screenshot" }
+        let url = uniqueURL(base: base, ext: ext, in: folder)
+        try data.write(to: url, options: .withoutOverwriting)
+        return url
+    }
+
+    /// Moves to the Trash (recoverable), with a PDF's text file.
     public static func trash(_ url: URL) throws {
-        let text = sidecar(of: url)
-        let hadText = !isFolder(url) && FileManager.default.fileExists(atPath: text.path)
+        let text = isFolder(url) ? nil : existingSidecar(of: url)
         try FileManager.default.trashItem(at: url, resultingItemURL: nil)
-        if hadText { try FileManager.default.trashItem(at: text, resultingItemURL: nil) }
+        if let text { try FileManager.default.trashItem(at: text, resultingItemURL: nil) }
     }
 
     static func moveAllowingCaseChange(_ source: URL, to target: URL) throws {

@@ -1,5 +1,38 @@
 # Handoff
 
+## 2026-12-06: drag and drop that works; screenshots in the library
+
+Bryan: "when I try to drag a screenshot into a folder it just bounces back".
+Cause: the sidebar (and the list) were SwiftUI `List`s, whose rows don't
+reliably accept drops on macOS, and the list's rows only dragged for
+reordering. The drags shipped in the 2026-12-02 build had never been
+exercised (CI only launched the app). Also, the floating thumbnail after a
+screenshot hands over a *promised* file, which nothing accepted.
+
+- The sidebar is now an NSOutlineView (`LibraryOutline`) and the list an
+  NSTableView (`ShotTable`). Both accept files, promised files and image
+  bytes (`DropReader`); both drag out as file URLs.
+- The library holds screenshots as well as PDFs. List rows dragged onto a
+  folder are saved there as image files (named after the row), and that
+  folder becomes the ⌘S folder. Finder files, the floating thumbnail and
+  browser images can be dropped on folders too; ⌥ copies instead of moving.
+  Library screenshots go back into the list by drag or right-click.
+- Library code only treats a `.md` as a text file of a **PDF** (a screenshot
+  never takes one along).
+- `scripts/drag-test.swift` (run by `smoke-test.sh` in CI) drags with
+  synthetic mouse events and checks the files and the list: seven steps.
+- A second bounce the test caught: a drag from another app (Finder, the
+  thumbnail) brings the app to the front while it is over a folder; the
+  rescan on activation reloaded the sidebar, AppKit lost the row it was
+  about to drop on, and refused the drop. The rescan now reloads only when
+  the folder changed, and the outline holds any reload while a drag is over
+  it. The unified log (subsystem `io.github.happydad14.screenshot-pdf`,
+  category `drag`) records each drop decision: kinds and counts, no names.
+- The empty state lost its two buttons (it sits under the transparent table,
+  which takes the drops); the toolbar has both.
+
+REBUILD ON THE MAC: `cd ~/screenshot-pdf && git pull && scripts/build-app.sh --install`.
+
 ## 2026-12-02 (later): library sidebar and naming
 
 Bryan asked for "a file organizer and namer with folders". Added:
