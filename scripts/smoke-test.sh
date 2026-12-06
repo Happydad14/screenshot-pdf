@@ -2,7 +2,9 @@
 # End-to-end check of the built app bundle (CI runs it after build-app.sh):
 # the bundled command-line tool turns two images (one a tall "scrolling
 # capture") into a PDF and a text file, then the app is launched with the same
-# images and a screenshot of its window is saved for review.
+# images and a screenshot of its window is saved for review. In CI it then
+# runs scripts/drag-test.swift: real pointer drags between the list, the
+# library sidebar and stand-ins for Finder and the screenshot thumbnail.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -38,3 +40,33 @@ fi
 screencapture -x "$out/window.png" || echo "screencapture unavailable on this runner"
 pkill -x ScreenshotPDF || true
 echo "App launched and stayed up"
+
+# Drag and drop with the real pointer: list → folder, Finder-style file →
+# folder, a promised file (what the floating screenshot thumbnail sends) →
+# library and list, library → list, library → folder, and reordering. CI only
+# (or DRAG_TEST=1): it points the app at a throwaway library and moves the
+# mouse. It needs the Accessibility permission and prints SKIP without it.
+if [ "${CI:-}" = "true" ] || [ "${DRAG_TEST:-}" = "1" ]; then
+  swift scripts/make-fixture.swift "$out/03-promise.png" 1200 800 "Promised DELTA screenshot"
+  swift scripts/make-fixture.swift "$out/04-file.png" 1200 800 "Finder ECHO screenshot"
+  swift scripts/make-fixture.swift "$out/05-promise.png" 1200 800 "Promised FOXTROT screenshot"
+  lib="$PWD/$out/library"
+  mkdir -p "$lib/KKR" "$lib/Vista"
+  domain=io.github.happydad14.screenshot-pdf
+  previous="$(defaults read "$domain" libraryPath 2>/dev/null || true)"
+  defaults write "$domain" libraryPath "$lib"
+  swiftc -O scripts/drag-test.swift -o build/drag-test
+  open -a "$PWD/$app" "$out/01-company.png" "$out/02-scrolling.png"
+  sleep 6
+  status=0
+  build/drag-test "$lib" "$PWD/$out" "$PWD/$out" || status=$?
+  pkill -x ScreenshotPDF || true
+  if [ -n "$previous" ]; then
+    defaults write "$domain" libraryPath "$previous"
+  else
+    defaults delete "$domain" libraryPath 2>/dev/null || true
+  fi
+  echo "Test library afterwards:"
+  (cd "$lib" && find . -print | sort)
+  exit "$status"
+fi

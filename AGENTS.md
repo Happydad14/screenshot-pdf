@@ -19,13 +19,17 @@ install, and `HANDOFF.md` for the latest state.
   a PDF's `.md` always travels with it; never overwrites) and
   `NameSuggester` (largest real-word OCR line → name).
 - `Sources/ScreenshotPDF/`: the app. `ShotStore` (the batch, ⌘V key monitor,
-  Collect clipboard polling, naming, save), `LibraryStore` +
-  `LibrarySidebar` (the library sidebar and Settings), `PasteboardReader`,
-  `ContentView`.
+  Collect clipboard polling, naming, save), `ShotTable` (the list, an
+  NSTableView), `LibraryStore` + `LibraryOutline` (the sidebar tree, an
+  NSOutlineView) + `LibrarySidebar` (its prompts, footer and Settings),
+  `PasteboardReader` (clipboard and `DropReader`: files, promised files,
+  image bytes), `ContentView`.
 - `Sources/shotpdf/`: the CLI twin (`-o`, `--inspect`).
 - `scripts/build-app.sh [--install]`: builds and ad-hoc signs
   `build/Screenshot PDF.app` and stamps the commit into Info.plist (shown in
   the window footer).
+- `scripts/drag-test.swift`: real-pointer drag-and-drop checks, run by
+  `smoke-test.sh` in CI.
 
 ## Rules
 
@@ -41,6 +45,11 @@ install, and `HANDOFF.md` for the latest state.
   green, then **merge it yourself** (squash, trailer kept). Bryan does not
   review PRs. Never merge on red. macOS minutes are expensive, so do not add
   push triggers.
+- **Drag and drop stays in AppKit** (NSTableView/NSOutlineView). SwiftUI's
+  `List` doesn't reliably accept drops on its rows on macOS (the first library
+  build bounced every drop on a folder). Any drag change must keep
+  `scripts/drag-test.swift` green in CI, and a new kind of drag gets a step
+  there.
 - **Never schedule recurring check-ins or PR-watch wake-ups.** One check of the
   CI run, then stop.
 - End every commit message with the model trailer:

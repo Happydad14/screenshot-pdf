@@ -4,13 +4,15 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// The library sidebar's state: a plain folder tree (by default
-/// ~/Documents/Screenshot PDFs) holding the saved PDFs.
+/// ~/Documents/Screenshot PDFs) holding saved PDFs and filed screenshots.
 @MainActor
 final class LibraryStore: ObservableObject {
     static let shared = LibraryStore()
 
     @Published private(set) var root: URL
     @Published private(set) var nodes: [LibraryNode] = []
+    /// Bumped on every reload, so the sidebar knows to redraw.
+    @Published private(set) var revision = 0
     /// The selected sidebar row (a path). Its folder, or a file's folder, is
     /// where ⌘S saves.
     @Published var selection: String?
@@ -82,13 +84,14 @@ final class LibraryStore: ObservableObject {
         walk(nodes)
         index = map
         if let selection, selection != rootID, map[selection] == nil { self.selection = nil }
+        revision += 1
     }
 
     func chooseRoot() {
         let panel = NSOpenPanel()
         panel.title = "Choose Library Folder"
         panel.prompt = "Use This Folder"
-        panel.message = "Saved PDFs and their folders live here. Pick an existing folder or create a new one."
+        panel.message = "Saved PDFs, filed screenshots and their folders live here. Pick an existing folder or create a new one."
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
@@ -119,41 +122,141 @@ final class LibraryStore: ObservableObject {
         }
     }
 
-    func trash(_ node: LibraryNode) {
-        perform {
-            try Library.trash(node.url)
-            refresh()
-            ShotStore.shared.flash("Moved “\(node.url.lastPathComponent)” to the Trash")
+    /// Moves items to the Trash (recoverable), each PDF with its text file.
+    /// An item inside a folder that is also going is left to its folder.
+    func trash(_ urls: [URL]) {
+        let ordered = urls.map(\.standardizedFileURL).sorted { $0.path.count < $1.path.count }
+        var gone: [String] = []
+        var count = 0
+        do {
+            for url in ordered where !gone.contains(where: { url.path.hasPrefix($0 + "/") }) {
+                try Library.trash(url)
+                gone.append(url.path)
+                count += 1
+            }
+        } catch {
+            ShotStore.shared.flash(error.localizedDescription, seconds: 6)
+        }
+        refresh()
+        if count == 1, let only = gone.first {
+            ShotStore.shared.flash("Moved “\((only as NSString).lastPathComponent)” to the Trash")
+        } else if count > 1 {
+            ShotStore.shared.flash("Moved \(count) items to the Trash")
         }
     }
 
-    /// Files dropped on a folder row: library items move, PDFs from
-    /// elsewhere are copied in, anything else is ignored.
-    func accept(_ urls: [URL], into folder: URL) {
-        perform {
-            var moved = 0
+    /// Something dropped on a folder in the sidebar. Items already in the
+    /// library move (or copy, with ⌥); PDFs, screenshots and folders from
+    /// elsewhere are copied in; a screenshot's floating thumbnail (a promised
+    /// file) is saved into the folder; dragged image bytes become a file.
+    @discardableResult
+    func acceptDrop(_ pasteboard: NSPasteboard, into folder: URL, copy: Bool, fromBatch: Bool) -> Bool {
+        guard let content = DropReader.content(of: pasteboard) else { return false }
+        switch content {
+        case .files(let urls):
+            let filed = accept(urls, into: folder, copy: copy)
+            if filed > 0 && fromBatch {
+                // The batch belongs here: ⌘S now saves its PDF into this folder too.
+                selection = folder.standardizedFileURL.path == root.standardizedFileURL.path ? rootID : folder.path
+                ShotStore.shared.flash("Filed \(filed) screenshot\(filed == 1 ? "" : "s") in “\(title(of: folder))”. ⌘S saves the PDF there too.", seconds: 6)
+            }
+            return filed > 0
+        case .promises(let receivers):
+            DropReader.receive(receivers) { [self] urls in
+                acceptReceived(urls, into: folder)
+            }
+            return true
+        case .images(let images):
+            let stamp = PasteboardReader.timeFormatter.string(from: Date())
+            var filed = 0
+            do {
+                for (offset, data) in images.enumerated() {
+                    let name = images.count > 1 ? "Dropped image \(stamp) (\(offset + 1))" : "Dropped image \(stamp)"
+                    try Library.addImage(data, named: name, into: folder)
+                    filed += 1
+                }
+            } catch {
+                ShotStore.shared.flash(error.localizedDescription, seconds: 6)
+            }
+            didFile(filed, into: folder)
+            return filed > 0
+        }
+    }
+
+    /// Files dropped on a folder: library items move (or copy), PDFs,
+    /// screenshots and folders from elsewhere are copied in, anything else is
+    /// skipped. Returns how many were filed.
+    @discardableResult
+    func accept(_ urls: [URL], into folder: URL, copy: Bool = false) -> Int {
+        var filed = 0
+        var skipped = 0
+        do {
             for url in urls {
                 if Library.contains(url, root: root) {
-                    try Library.move(url, into: folder)
-                    moved += 1
-                } else if url.pathExtension.lowercased() == "pdf" {
+                    if copy {
+                        try Library.copyIn(url, into: folder)
+                    } else {
+                        try Library.move(url, into: folder)
+                    }
+                    filed += 1
+                } else if Library.isImportable(url) {
                     try Library.copyIn(url, into: folder)
-                    moved += 1
+                    filed += 1
+                } else {
+                    skipped += 1
                 }
             }
+        } catch {
             refresh()
-            if moved == 0 { ShotStore.shared.flash("Only PDFs and library folders can be filed here") }
+            ShotStore.shared.flash(error.localizedDescription, seconds: 6)
+            return filed
         }
+        didFile(filed, into: folder)
+        if filed == 0 && skipped > 0 {
+            ShotStore.shared.flash("Only screenshots, PDFs and folders can be filed here")
+        }
+        return filed
     }
 
-    func accept(providers: [NSItemProvider], into folder: URL) {
-        Task {
-            var urls: [URL] = []
-            for provider in providers {
-                if let url = await provider.loadFileURL() { urls.append(url) }
+    /// Promised files have arrived in a temporary folder: move them in.
+    private func acceptReceived(_ urls: [URL], into folder: URL) {
+        var filed = 0
+        do {
+            for url in urls where Library.isImportable(url) {
+                try Library.move(url, into: folder)
+                filed += 1
             }
-            accept(urls, into: folder)
+        } catch {
+            ShotStore.shared.flash(error.localizedDescription, seconds: 6)
         }
+        didFile(filed, into: folder)
+        if filed == 0 { ShotStore.shared.flash("Nothing arrived from that drag") }
+    }
+
+    /// The sidebar opens this folder after the next reload, so what was just
+    /// filed is in view.
+    private(set) var pendingExpand: String?
+
+    func expandHandled() { pendingExpand = nil }
+
+    private func didFile(_ count: Int, into folder: URL) {
+        if count > 0 { pendingExpand = folder.path }
+        refresh()
+    }
+
+    private func title(of folder: URL) -> String {
+        folder.standardizedFileURL.path == root.standardizedFileURL.path ? "Library" : folder.lastPathComponent
+    }
+
+    /// Screenshots (and the screenshots directly inside folders) from the
+    /// library, added to the end of the list.
+    func addToBatch(_ urls: [URL]) {
+        let usable = urls.filter { ImageLoading.isImageFile($0) || ImageLoading.isFolder($0) }
+        guard !usable.isEmpty else {
+            ShotStore.shared.flash("No screenshots there to add")
+            return
+        }
+        ShotStore.shared.add(usable.map { ShotInput.file($0) })
     }
 
     func reveal(_ url: URL) {

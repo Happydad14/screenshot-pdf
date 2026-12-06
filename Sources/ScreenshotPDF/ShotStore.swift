@@ -31,12 +31,12 @@ struct WorkProgress {
 final class ShotStore: ObservableObject {
     static let shared = ShotStore()
 
-    static let dropTypes: [UTType] = [.fileURL, .image]
-
     @Published var shots: [Shot] = [] {
         didSet { NSApp?.dockTile.badgeLabel = shots.isEmpty ? nil : "\(shots.count)" }
     }
     @Published var selection = Set<Shot.ID>()
+    /// A drag is hovering over the list (lights up the empty state).
+    @Published var dropTargeted = false
     @Published var progress: WorkProgress?
     @Published var lastSaved: SavedPDF?
     @Published var notice: String?
@@ -119,21 +119,53 @@ final class ShotStore: ObservableObject {
         if !notes.isEmpty { flash(notes.joined(separator: " · ")) }
     }
 
-    func add(providers: [NSItemProvider], at index: Int? = nil) {
-        Task {
-            var inputs: [ShotInput] = []
-            for provider in providers {
-                if let url = await provider.loadFileURL() {
-                    inputs.append(.file(url))
-                } else if let data = await provider.loadImageData() {
-                    inputs.append(.data(data, name: "Dropped \(PasteboardReader.timeFormatter.string(from: Date()))"))
+    /// Something dropped on the list at `index`: image files or folders of
+    /// them (Finder, the library sidebar), promised files (the floating
+    /// thumbnail after a screenshot, Photos) or image bytes (a browser).
+    func acceptDrop(_ pasteboard: NSPasteboard, at index: Int?) -> Bool {
+        guard let content = DropReader.content(of: pasteboard) else { return false }
+        switch content {
+        case .files(let urls):
+            let usable = urls.filter(PasteboardReader.isUsable)
+            guard !usable.isEmpty else {
+                flash("Only screenshots (images) or folders of them can be added; PDFs can’t")
+                return false
+            }
+            add(usable.map { ShotInput.file($0) }, at: index)
+        case .promises(let receivers):
+            DropReader.receive(receivers) { urls in
+                if urls.isEmpty {
+                    ShotStore.shared.flash("Nothing arrived from that drag")
+                } else {
+                    ShotStore.shared.add(urls.map { ShotInput.file($0) }, at: index)
                 }
             }
-            if inputs.isEmpty {
-                flash("Nothing in that drop was an image")
-            } else {
-                add(inputs, at: index)
+        case .images(let images):
+            let stamp = PasteboardReader.timeFormatter.string(from: Date())
+            let inputs = images.enumerated().map { offset, data in
+                ShotInput.data(data, name: images.count > 1 ? "Dropped \(stamp) (\(offset + 1))" : "Dropped \(stamp)")
             }
+            add(inputs, at: index)
+        }
+        return true
+    }
+
+    /// A file holding the screenshot, named after it, for dragging it out of
+    /// the list: onto a library folder, into Finder or into a chat.
+    func dragFile(for shot: Shot) -> URL? {
+        let folder = DropReader.dragFolder.appendingPathComponent(shot.id.uuidString, isDirectory: true)
+        var base = Library.sanitize(Library.imageBaseName(shot.name))
+        if base.isEmpty { base = "Screenshot" }
+        let url = folder.appendingPathComponent(base).appendingPathExtension(ImageLoading.fileExtension(for: shot.data) ?? "png")
+        let fileManager = FileManager.default
+        if fileManager.fileExists(atPath: url.path) { return url }
+        do {
+            try? fileManager.removeItem(at: folder) // a copy under an earlier name
+            try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
+            try shot.data.write(to: url)
+            return url
+        } catch {
+            return nil
         }
     }
 
