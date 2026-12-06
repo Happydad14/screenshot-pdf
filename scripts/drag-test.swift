@@ -397,8 +397,11 @@ func key(_ code: CGKeyCode, flags: CGEventFlags = []) {
 // MARK: Mouse
 
 func post(_ type: CGEventType, _ point: CGPoint) {
-    CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left)?
-        .post(tap: .cghidEventTap)
+    let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
+    // Say "no modifiers" outright: left alone, a click made after a ⌘
+    // shortcut can still carry ⌘, and a ⌘-click toggles the selection.
+    event?.flags = []
+    event?.post(tap: .cghidEventTap)
 }
 
 func pause(_ seconds: Double) {
@@ -420,6 +423,7 @@ func doubleClick(_ point: CGPoint) {
     for count in 1...2 {
         for type in [CGEventType.leftMouseDown, .leftMouseUp] {
             let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
+            event?.flags = []
             event?.setIntegerValueField(.mouseEventClickState, value: Int64(count))
             event?.post(tap: .cghidEventTap)
             pause(0.06)

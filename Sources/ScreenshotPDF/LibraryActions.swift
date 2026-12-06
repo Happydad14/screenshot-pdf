@@ -329,6 +329,24 @@ enum PDFIcon {
     }
 }
 
+/// Passes the arrow keys from the Quick Look panel to the sidebar, the way
+/// Finder's Quick Look steps through files.
+final class QuickLookKeys: NSObject, QLPreviewPanelDelegate {
+    @MainActor static let shared = QuickLookKeys()
+    /// The sidebar's tree.
+    @MainActor weak var target: NSResponder?
+
+    nonisolated func previewPanel(_ panel: QLPreviewPanel!, handle event: NSEvent!) -> Bool {
+        // The panel calls this on the main thread.
+        MainActor.assumeIsolated {
+            guard let event, event.type == .keyDown, event.keyCode == 125 || event.keyCode == 126,
+                  let target = QuickLookKeys.shared.target else { return false }
+            target.keyDown(with: event)
+            return true
+        }
+    }
+}
+
 /// The text of a PDF that has no text file beside it, page by page, for
 /// search (the invisible text layer the app writes is real PDF text).
 enum PDFText {
@@ -365,11 +383,12 @@ final class QuickLook: NSObject, QLPreviewPanelDataSource {
         }
         guard !urls.isEmpty, let panel = QLPreviewPanel.shared() else { return }
         self.urls = urls
-        // Shown without taking the keyboard: the sidebar keeps it, so the
-        // arrow keys still move the selection (the panel follows) and Space
-        // closes the panel again.
         panel.orderFront(nil)
         panel.dataSource = self
+        // The panel takes the keyboard; its delegate hands the arrow keys
+        // back to the sidebar, so they move the selection (the panel
+        // follows). Space and Esc close the panel, as everywhere.
+        panel.delegate = QuickLookKeys.shared
         panel.reloadData()
     }
 

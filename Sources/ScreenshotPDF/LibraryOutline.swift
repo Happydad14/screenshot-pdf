@@ -101,6 +101,7 @@ final class LibraryOutlineController: NSObject, NSOutlineViewDataSource, NSOutli
         outline.menu = menu
         outline.setAccessibilityIdentifier("library-outline")
         self.outline = outline
+        QuickLookKeys.shared.target = outline
 
         let scroll = NSScrollView()
         scroll.documentView = outline
