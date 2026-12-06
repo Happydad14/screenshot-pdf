@@ -15,7 +15,13 @@
 //  11. Esc dismisses the "Saved …" bar
 //  12. double-clicking a PDF in the sidebar selects it and shows its actions
 //      (and no longer opens Preview)
-//  13. the panel's Quick Look button opens a Quick Look window
+//  13. the panel's Quick Look button opens a Quick Look window; Space closes it
+//  14. each PDF's screenshots are kept in Used Screenshots with a record of
+//      it, and the PDF's panel leads to them and back
+//  15. Delete removes a row and ⌘Z brings it back
+// and, run again as `drag-test --rows N OUT` after the app was quit and
+// reopened:
+//  16. the list still holds its N screenshots
 //
 //   swiftc scripts/drag-test.swift -o build/drag-test
 //   build/drag-test LIBRARY FIXTURES OUT
@@ -143,7 +149,8 @@ fileSource.frame = NSRect(x: 10, y: 10, width: 110, height: 90)
 promiseSource.frame = NSRect(x: 130, y: 10, width: 110, height: 90)
 window.contentView?.addSubview(fileSource)
 window.contentView?.addSubview(promiseSource)
-window.orderFrontRegardless()
+let rowsMode = arguments[1] == "--rows"
+if !rowsMode { window.orderFrontRegardless() }
 
 // MARK: Accessibility helpers
 
@@ -207,8 +214,24 @@ func rows(of identifier: String) -> [AXUIElement] {
     return attribute(list, kAXRowsAttribute as String) ?? []
 }
 
+func outlineRows(_ title: String) -> [AXUIElement] {
+    rows(of: "library-outline").filter { texts(in: $0).contains(title) }
+}
+
 func outlineRow(_ title: String) -> AXUIElement? {
-    rows(of: "library-outline").first { texts(in: $0).contains(title) }
+    outlineRows(title).first
+}
+
+/// The sidebar's label for a file: inside a folder, the "Folder - " the app
+/// put in front of the name is left out.
+func sidebarName(_ relative: String) -> String {
+    let base = ((relative as NSString).lastPathComponent as NSString).deletingPathExtension
+    let parent = ((relative as NSString).deletingLastPathComponent as NSString).lastPathComponent
+    let prefix = parent + " - "
+    if !parent.isEmpty, base.count > prefix.count, base.lowercased().hasPrefix(prefix.lowercased()) {
+        return String(base.dropFirst(prefix.count))
+    }
+    return base
 }
 
 /// The names in the list, top to bottom (each row also shows its number and
@@ -531,9 +554,13 @@ func runSteps() -> Int32 {
         pause(5) // no timeout: it is still there
         let stayed = element(identifier: "saved-banner-close") != nil
         if let close = element(identifier: "saved-banner-close").flatMap(frame) { click(center(close)) }
+        // Three other rows are still waiting, so the bar offers to take off
+        // only the saved one, not to empty the list.
+        let keepsOthers = element(identifier: "saved-banner-remove-saved") != nil
+            && element(identifier: "saved-banner-new-batch") == nil
         check("9-dismiss-banner: the Saved bar counts what was saved, stays, and goes away with its ✕",
-              counted && stayed && waitFor(4) { element(identifier: "saved-banner-close") == nil },
-              "counted \(counted), stayed \(stayed)")
+              counted && stayed && keepsOthers && waitFor(4) { element(identifier: "saved-banner-close") == nil },
+              "counted \(counted), stayed \(stayed), offers to remove only the saved row \(keepsOthers)")
     } else {
         check("9-dismiss-banner", false, "no Saved bar appeared")
     }
@@ -556,9 +583,10 @@ func runSteps() -> Int32 {
 
     // 11. Esc acknowledges the bar
     if waitFor(6, { element(identifier: "saved-banner-close") != nil }) {
+        let newBatch = element(identifier: "saved-banner-new-batch") != nil
         key(53) // Esc
-        check("11-escape-banner: Esc dismisses the Saved bar",
-              waitFor(4) { element(identifier: "saved-banner-close") == nil })
+        check("11-escape-banner: with every row saved the bar offers New Batch, and Esc dismisses it",
+              newBatch && waitFor(4) { element(identifier: "saved-banner-close") == nil }, "New Batch offered \(newBatch)")
     } else {
         check("11-escape-banner", false, "no Saved bar appeared")
     }
@@ -566,7 +594,7 @@ func runSteps() -> Int32 {
     // 12. Double-click a PDF in the sidebar: selected, actions shown, not opened
     let previewID = "com.apple.Preview"
     let previewWasRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: previewID).isEmpty
-    let pdfName = firstPDF.map { (($0 as NSString).lastPathComponent as NSString).deletingPathExtension } ?? ""
+    let pdfName = firstPDF.map(sidebarName) ?? ""
     if !pdfName.isEmpty, waitFor(6, { outlineRow(pdfName) != nil }), let row = outlineRow(pdfName).flatMap(frame) {
         doubleClick(center(row))
         let selected = waitFor(4) { outlineRow(pdfName).map(isSelected) ?? false }
@@ -584,23 +612,89 @@ func runSteps() -> Int32 {
         check("12-double-click-pdf", false, "the saved PDF’s row (\(pdfName)) wasn't found in the sidebar")
     }
 
-    // 13. Quick Look from the panel
+    // 13. Quick Look from the panel; the sidebar keeps the keyboard, so Space closes it
     let windowsBefore = windowCount()
     if let button = element(identifier: "panel-quickLook").flatMap(frame) {
         click(center(button))
+        let opened = waitFor(8) { windowCount() > windowsBefore }
+        pause(2)
+        let stayed = windowCount() > windowsBefore
         check("13-quick-look: the panel's Quick Look button opens a Quick Look window",
-              waitFor(8) { windowCount() > windowsBefore }, "windows \(windowsBefore) → \(windowCount())")
-        key(53) // Esc closes it
+              opened && stayed, "windows \(windowsBefore) → \(windowCount())")
+        key(49) // Space
+        check("13b-quick-look-space: Space closes Quick Look again",
+              waitFor(5) { windowCount() == windowsBefore }, "windows now \(windowCount())")
+        if windowCount() > windowsBefore { key(53) }
     } else {
         check("13-quick-look", false, "no Quick Look button in the panel")
+    }
+
+    // 14. Used Screenshots: the originals of each PDF, with a record of it
+    let pdfBase = firstPDF.map { (($0 as NSString).lastPathComponent as NSString).deletingPathExtension } ?? ""
+    let usedFolder = "Used Screenshots/\(pdfBase)"
+    let kept = images(in: usedFolder)
+    let recordText = (try? String(contentsOf: library.appendingPathComponent("\(usedFolder)/used.json"), encoding: .utf8)) ?? ""
+    let recorded = !pdfBase.isEmpty && recordText.contains("\(pdfBase).pdf") && recordText.contains("01-company.png")
+        && exists("\(usedFolder)/About these screenshots.md")
+    let allKept = images(in: "Used Screenshots/\(pdfBase) 2").count
+    var toScreenshots = false
+    var backToPDF = false
+    if let button = element(identifier: "panel-showUsed").flatMap(frame) {
+        click(center(button))
+        // The batch's folder (named after the PDF) is under Used Screenshots, at the bottom.
+        toScreenshots = waitFor(5) { outlineRows(pdfBase).last.map(isSelected) ?? false }
+            && waitFor(4) { element(identifier: "panel-showPDF") != nil }
+        if let back = element(identifier: "panel-showPDF").flatMap(frame) {
+            click(center(back))
+            backToPDF = waitFor(5) { outlineRow(pdfName).map(isSelected) ?? false }
+        }
+    }
+    // Step 1 filed 01-company in KKR; once used in a PDF, that file moved to the storage.
+    let movedOut = !exists("KKR/01-company.png") && recordText.contains("KKR/01-company.png")
+    check("14-used-screenshots: each PDF's screenshots are kept with a record, and the PDF leads to them and back",
+          kept.count == 1 && (kept.first?.hasPrefix("01 01-company") ?? false) && recorded && movedOut
+              && allKept == listed && toScreenshots && backToPDF,
+          "kept \(kept), record names the PDF and the screenshot \(recorded), filed copy moved out of KKR \(movedOut), "
+              + "second PDF kept \(allKept) of \(listed), PDF → screenshots \(toScreenshots), screenshots → PDF \(backToPDF)")
+
+    // 15. Delete removes a row; ⌘Z brings it back
+    if let row = rows(of: "batch-table").first(where: { texts(in: $0).contains { $0.hasPrefix("01-company") } }).flatMap(frame) {
+        click(grabPoint(row))
+        key(51) // Delete
+        let removed = waitFor(4) { rows(of: "batch-table").count == listed - 1 }
+        key(6, flags: .maskCommand) // ⌘Z
+        let restored = waitFor(4) { rows(of: "batch-table").count == listed }
+            && batchNames().contains { $0.hasPrefix("01-company") }
+        check("15-undo-remove: Delete removes the selected row and ⌘Z brings it back",
+              removed && restored, "removed \(removed), restored \(restored), rows \(batchNames())")
+    } else {
+        check("15-undo-remove", false, "the 01-company row wasn't found")
     }
 
     print(failures == 0 ? "All drag steps passed" : "\(failures) drag step(s) failed")
     return failures == 0 ? 0 : 1
 }
 
+/// `drag-test --rows N OUT`: the list holds N screenshots (after a relaunch).
+func countRows() -> Int32 {
+    guard AXIsProcessTrusted() else {
+        print("SKIP: this runner gives no Accessibility permission")
+        return 0
+    }
+    guard let target = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first else {
+        print("FAIL: the app isn't running")
+        return 1
+    }
+    appElement = AXUIElementCreateApplication(target.processIdentifier)
+    let expected = Int(arguments[2]) ?? 1
+    let found = waitFor(20) { rows(of: "batch-table").count == expected }
+    check("16-list-restored: after quitting and reopening, the list still holds its \(expected) screenshots",
+          found, "rows \(batchNames())")
+    return found ? 0 : 1
+}
+
 DispatchQueue.global(qos: .userInitiated).async {
-    let code = runSteps()
+    let code = rowsMode ? countRows() : runSteps()
     DispatchQueue.main.async { exit(code) }
 }
 // Give up rather than hang CI.

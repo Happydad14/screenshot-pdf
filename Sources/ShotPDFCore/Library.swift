@@ -85,7 +85,26 @@ public enum Library {
         }
         folders.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         files.sort { $0.modified > $1.modified }
+        // The storage for used screenshots goes last, under everything else.
+        if depth == 0, let used = folders.firstIndex(where: { $0.url.lastPathComponent == UsedShots.folderName }) {
+            let storage = folders.remove(at: used)
+            return folders + files + [storage]
+        }
         return folders + files
+    }
+
+    /// The name the sidebar shows. The app names a PDF saved into "KKR"
+    /// "KKR - Portfolio 2026-12-02"; inside that folder the "KKR - " says
+    /// nothing, and in a narrow sidebar it pushes the part that tells files
+    /// apart out of view.
+    public static func displayName(of node: LibraryNode, root: URL) -> String {
+        let name = node.name
+        guard !node.isFolder else { return name }
+        let parent = node.url.deletingLastPathComponent()
+        guard parent.standardizedFileURL.path != root.standardizedFileURL.path else { return name }
+        let prefix = parent.lastPathComponent + " - "
+        guard name.count > prefix.count, name.lowercased().hasPrefix(prefix.lowercased()) else { return name }
+        return String(name.dropFirst(prefix.count))
     }
 
     /// Folder names from the root down to `folder` ([] for the root itself).

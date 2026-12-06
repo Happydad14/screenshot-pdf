@@ -1,5 +1,99 @@
 # Handoff
 
+## 2026-12-06 (evening): review of the whole flow, and Used Screenshots
+
+Bryan: the four fixes "should have been already caught", so "step back and
+do a full review for usability, ease of use, and of features", and "add
+storage for 'used' screenshots we don't need anymore (but they should retain
+info about the file they were used to create, in case there is need for
+doublecheck)".
+
+**How it was reviewed:** every flow walked end to end in the code (add →
+select → save → find it → start again; file, rename, move, trash) and in the
+CI screenshots of the running app, asking at each step "can this lose
+something?", "is it plain what happens next?", "does the screen say what
+will happen?". The earlier misses had one cause: features were checked one
+at a time (does the control exist), never as a sequence a person follows.
+
+**Found and fixed**
+
+1. *Data loss.* A copied screenshot exists only in the list, and the list
+   was memory only: quitting, closing the window (which quits) or a crash
+   lost it; Delete and the row's ✕ had no undo; and after saving 3 of 8
+   selected, **New Batch threw away the 5 unsaved** (a hazard the selection
+   fix introduced). Now: the list is written to
+   `~/Library/Application Support/Screenshot PDF/Session` as it changes and
+   is back at the next launch; ⌘Z/⇧⌘Z undo add, remove, reorder, rename and
+   clear; the Saved bar offers "Remove the 3 Saved from the List" instead of
+   New Batch while other rows are waiting.
+2. *Save takes the selection, but the selection could be invisible or
+   stuck.* The highlight went grey once the keyboard was in the name field,
+   and with a list longer than the window there was no empty space to click
+   to clear it. Now the list's selection stays accent-coloured, the bottom
+   line has "3 of 8 screenshots selected · Save All Instead", Esc in the
+   list clears it, and Edit has Deselect All Screenshots (⇧⌘A). Rows that
+   are already in a PDF say so (✓ in “name.pdf”).
+3. *"Saves as …" was wrong when the name was taken* (it showed `X.pdf` and
+   wrote `X 2.pdf`). It now shows the file that will be written.
+4. *The sidebar hid the part of a name that matters.* In `KKR` every PDF is
+   `KKR - … date`, and middle truncation left `KKR - Sm…026-12-06` for all
+   of them. Inside a folder the redundant `KKR - ` is no longer shown
+   (`Library.displayName`); the file name itself is unchanged.
+5. *A saved PDF could land out of sight* (in a closed folder). After a save
+   it is selected in the sidebar and its folder opens.
+6. *The Saved bar crushed its own text* at ordinary window widths (title
+   over four lines, a third of the list hidden). Two rows now: text, then
+   buttons.
+7. *Problems were shown like chatter:* a failed save was grey text for 8
+   seconds. Problems are orange with a warning sign and stay longer. Over
+   100 pages is flagged before saving, not only after.
+8. *Actions were only discoverable by mouse.* A **Library** menu lists the
+   selection's actions (the same list as the panel and right-click); the
+   toolbar buttons carry their names; Return renames a list row; Quick Look
+   no longer takes the keyboard, so Space closes it and the arrows browse.
+
+**Used Screenshots** (`UsedShots` in the core, unit-tested)
+
+- On every save, the screenshots that went into the PDF go to
+  `<library>/Used Screenshots/<PDF name>/` as `01 name.png`… in page order,
+  with `used.json` (PDF name, path, size, SHA-256, time, pages per
+  screenshot, where a filed one came from) and `About these screenshots.md`
+  (the same, readable).
+- A screenshot filed in the library moves there; a copied or pasted one is
+  written there; a file outside the library is copied, never moved.
+- PDF → "Show Its Screenshots"; folder or screenshot → "Show Its PDF". The
+  PDF is found by size and SHA-256, so renames and moves (in the app or in
+  Finder) don't break the link; a PDF edited in place is found by its path.
+- The storage is the last row of the sidebar (archive-box icon), never the
+  ⌘S folder. Settings → Used screenshots turns it off.
+
+**Choices made** (say if any is wrong): filed screenshots *move* on save
+rather than being copied (they are "used"); the storage is a visible folder
+in the library, not a hidden one, so Finder and Claude Code see it; each PDF
+gets a full set even when two PDFs share screenshots; nothing is ever
+deleted automatically.
+
+**Tests:** drag-test steps 13b to 16 (Space closes Quick Look; used
+screenshots on disk with their record, PDF ↔ screenshots; Delete then ⌘Z;
+the list after a quit and relaunch) and unit tests for `UsedShots`,
+`SessionStore`, `Library.displayName` and the storage's place in the scan.
+
+**Recommended next, not built** (in the order I'd do them)
+
+1. *Collect plain ⌘⇧4 screenshots too.* Collect only sees copied images
+   (⌃⇧⌘4). Watching the macOS screenshot folder while Collect is on would
+   take the ordinary shortcut and the floating thumbnail's saves, which is
+   what most people press.
+2. *Search the library's text.* Every PDF has a `.md` of its text; a search
+   field over those would find "which PDF had the Vista fund table".
+3. *Rebuild in place.* "Add to List" from a used folder restores a batch; a
+   "Replace PDF" save would overwrite the original instead of writing ` 2`.
+4. *PDF bookmarks per screenshot* (names as an outline in Preview).
+5. *Compact rows* for batches of 30+: the 96-pt rows show five at a time.
+6. *First-run hint in an empty library* (the footer buttons are icons only).
+
+REBUILD ON THE MAC: `cd ~/screenshot-pdf && git pull && scripts/build-app.sh --install && open "/Applications/Screenshot PDF.app"`.
+
 ## 2026-12-06 (later): four fixes from Bryan
 
 Bryan (on the 2026-12-02 build): the "Saved …" message can't be dismissed;

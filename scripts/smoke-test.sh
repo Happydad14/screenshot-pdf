@@ -28,6 +28,20 @@ grep -qi "CHARLIE" "$out/inspect.txt"
 grep -q "^## Page 1 — 01-company.png" "$out/smoke.md"
 echo "CLI smoke test passed: $pages pages"
 
+# The app keeps its list between launches (Application Support). Point it at
+# a throwaway folder for the test, so these images never join a real list.
+domain=io.github.happydad14.screenshot-pdf
+previous_session="$(defaults read "$domain" sessionPath 2>/dev/null || true)"
+restore_session() {
+  if [ -n "$previous_session" ]; then
+    defaults write "$domain" sessionPath "$previous_session"
+  else
+    defaults delete "$domain" sessionPath 2>/dev/null || true
+  fi
+}
+trap restore_session EXIT
+defaults write "$domain" sessionPath "$PWD/$out/session"
+
 # Launch the real app with the same images (as "Open With" would) and keep a
 # picture of the window. Best effort: a runner without a screen session still
 # passes as long as the app stays up.
@@ -53,7 +67,6 @@ if [ "${CI:-}" = "true" ] || [ "${DRAG_TEST:-}" = "1" ]; then
   swift scripts/make-fixture.swift "$out/05-promise.png" 1200 800 "Promised FOXTROT screenshot"
   lib="$PWD/$out/library"
   mkdir -p "$lib/KKR" "$lib/Vista"
-  domain=io.github.happydad14.screenshot-pdf
   previous="$(defaults read "$domain" libraryPath 2>/dev/null || true)"
   defaults write "$domain" libraryPath "$lib"
   swiftc -O scripts/drag-test.swift -o build/drag-test
@@ -65,6 +78,14 @@ if [ "${CI:-}" = "true" ] || [ "${DRAG_TEST:-}" = "1" ]; then
   log show --last 5m --style compact \
     --predicate 'subsystem == "io.github.happydad14.screenshot-pdf"' 2>/dev/null | tail -60 || true
   pkill -x ScreenshotPDF || true
+  # The list survives a quit: reopen with nothing and count its rows.
+  if [ "$status" = 0 ]; then
+    sleep 2
+    open -a "$PWD/$app"
+    sleep 6
+    build/drag-test --rows 4 "$PWD/$out" || status=$?
+    pkill -x ScreenshotPDF || true
+  fi
   if [ -n "$previous" ]; then
     defaults write "$domain" libraryPath "$previous"
   else

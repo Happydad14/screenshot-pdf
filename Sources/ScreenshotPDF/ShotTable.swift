@@ -95,6 +95,10 @@ final class ShotTableController: NSObject, NSTableViewDataSource, NSTableViewDel
             .receive(on: RunLoop.main)
             .sink { [weak self] ids in MainActor.assumeIsolated { self?.show(selection: ids) } }
             .store(in: &subscriptions)
+        store.$savedIn
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.reload() } }
+            .store(in: &subscriptions)
         return scroll
     }
 
@@ -144,10 +148,16 @@ final class ShotTableController: NSObject, NSTableViewDataSource, NSTableViewDel
         let shot = shots[row]
         let cell = (tableView.makeView(withIdentifier: ShotCell.identifier, owner: nil) as? ShotCell) ?? ShotCell()
         let store = self.store
-        cell.show(number: row + 1, shot: shot, pages: store.pageCount(for: shot)) {
+        cell.show(number: row + 1, shot: shot, pages: store.pageCount(for: shot), savedIn: store.savedIn[shot.id]) {
             store.remove([shot.id])
         }
         return cell
+    }
+
+    /// The selection decides what Save takes, so it stays in the accent
+    /// colour when the keyboard is elsewhere (the name field, the sidebar).
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        SolidSelectionRowView()
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
@@ -170,6 +180,19 @@ final class ShotTableController: NSObject, NSTableViewDataSource, NSTableViewDel
     func removeSelection() {
         let selected = Set(ids(of: table.selectedRowIndexes))
         if !selected.isEmpty { store.remove(selected) }
+    }
+
+    /// Return renames, as in Finder.
+    func renameSelection() {
+        let selected = ids(of: table.selectedRowIndexes)
+        if selected.count == 1, let id = selected.first { onRename(id) }
+    }
+
+    /// Esc: back to "nothing selected", so Save takes the whole list.
+    func clearSelection() -> Bool {
+        guard !table.selectedRowIndexes.isEmpty else { return false }
+        table.deselectAll(nil)
+        return true
     }
 
     // MARK: Dragging out
@@ -285,6 +308,11 @@ final class ShotTableView: NSTableView {
             case 49: // Space: a closer look, as in Finder
                 controller?.previewSelection()
                 return
+            case 36, 76: // Return, Enter
+                controller?.renameSelection()
+                return
+            case 53: // Esc
+                if controller?.clearSelection() == true { return }
             default:
                 break
             }
@@ -359,7 +387,7 @@ final class ShotCell: NSTableCellView {
         fatalError("not used")
     }
 
-    func show(number index: Int, shot: Shot, pages: Int, onRemove: @escaping () -> Void) {
+    func show(number index: Int, shot: Shot, pages: Int, savedIn: String?, onRemove: @escaping () -> Void) {
         number.stringValue = "\(index)"
         thumbnail.image = shot.thumbnail
         thumbnail.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
@@ -367,9 +395,11 @@ final class ShotCell: NSTableCellView {
         var text = "\(shot.pixelWidth) × \(shot.pixelHeight) px · "
             + ByteCountFormatter.string(fromByteCount: Int64(shot.data.count), countStyle: .file)
         if pages > 1 { text += " · splits into \(pages) pages" }
+        if let savedIn { text += " · ✓ in “\(savedIn)”" }
         detail.stringValue = text
         self.onRemove = onRemove
-        toolTip = "\(shot.name): drag to reorder, onto a library folder to file it, or into a chat"
+        toolTip = "\(shot.name): drag to reorder, onto a library folder to file it, or into a chat."
+            + (savedIn.map { "\nAlready saved in “\($0)”." } ?? "")
     }
 
     @objc private func removeClicked(_ sender: Any?) {

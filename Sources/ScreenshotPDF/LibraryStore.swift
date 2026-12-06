@@ -28,6 +28,12 @@ final class LibraryStore: ObservableObject {
         didSet { UserDefaults.standard.set(addDate, forKey: "addDate") }
     }
 
+    /// After a save, the screenshots that went into the PDF are kept in
+    /// "Used Screenshots" with a record of it.
+    @Published var keepUsed = LibraryStore.bool("keepUsedScreenshots", default: true) {
+        didSet { UserDefaults.standard.set(keepUsed, forKey: "keepUsedScreenshots") }
+    }
+
     // Prompts the sidebar shows; set from menus or context menus.
     @Published var newFolderParent: URL?
     @Published var renameTarget: LibraryNode?
@@ -66,13 +72,76 @@ final class LibraryStore: ObservableObject {
         return details
     }
 
-    /// Where ⌘S saves: the selected folder, a selected file's folder, or the root.
+    /// Where ⌘S saves: the selected folder, a selected file's folder, or the
+    /// root (also when the selection is in the used-screenshots storage,
+    /// which holds no PDFs).
     var saveFolder: URL {
         guard let selection, selection != rootID else { return root }
         if let node = index[selection] {
-            return node.isFolder ? node.url : node.url.deletingLastPathComponent()
+            let folder = node.isFolder ? node.url : node.url.deletingLastPathComponent()
+            return UsedShots.isInside(folder, library: root) ? root : folder
         }
         return root
+    }
+
+    /// The file ⌘S would write now: the name, made unique in the save folder.
+    func plannedURL(for name: String) -> URL {
+        Library.uniqueURL(base: fileName(for: name), ext: "pdf", in: saveFolder, alsoFree: ["md"])
+    }
+
+    /// Selects a file or folder of the library in the sidebar, opening the
+    /// folders above it. Returns false when it isn't in the library.
+    @discardableResult
+    func show(_ url: URL) -> Bool {
+        let path = url.standardizedFileURL.path
+        guard let id = index.keys.first(where: { URL(fileURLWithPath: $0).standardizedFileURL.path == path }) else {
+            return false
+        }
+        selection = id
+        return true
+    }
+
+    // MARK: Used screenshots
+
+    /// Every PDF's kept screenshots, newest first (re-read with the tree).
+    private(set) var usedBatches: [UsedBatch] = []
+    private var usedCache: [LibraryNode: UsedBatch] = [:]
+    private var usedChecked: Set<LibraryNode> = []
+
+    func isUsedStorage(_ url: URL) -> Bool { UsedShots.isRoot(url, library: root) }
+    func isInUsedStorage(_ url: URL) -> Bool { UsedShots.isInside(url, library: root) }
+
+    /// The kept screenshots of a PDF, if it has any.
+    func usedBatch(for pdf: LibraryNode) -> UsedBatch? {
+        guard pdf.kind == .pdf, !usedBatches.isEmpty else { return nil }
+        if usedChecked.contains(pdf) { return usedCache[pdf] }
+        let batch = UsedShots.batch(for: pdf.url, among: usedBatches, library: root)
+        usedChecked.insert(pdf)
+        usedCache[pdf] = batch
+        return batch
+    }
+
+    /// The batch a folder or screenshot in the storage belongs to.
+    func usedBatch(containing node: LibraryNode) -> UsedBatch? {
+        guard isInUsedStorage(node.url), !isUsedStorage(node.url) else { return nil }
+        return UsedShots.batch(containing: node.url, among: usedBatches)
+    }
+
+    func showUsed(_ batch: UsedBatch) {
+        if !show(batch.folder) {
+            refresh()
+            if !show(batch.folder) { reveal(batch.folder) }
+        }
+    }
+
+    /// Finds a batch's PDF, also after a rename or a move, and selects it.
+    func showPDF(of batch: UsedBatch) {
+        guard let pdf = UsedShots.pdf(for: batch.record, library: root) else {
+            ShotStore.shared.flash("“\(batch.record.pdfName)” is gone: it was at \(batch.record.pdfPath) when it was saved",
+                                   seconds: 10, warning: true)
+            return
+        }
+        if !show(pdf) { reveal(pdf) }
     }
 
     var saveFolderPath: String {
@@ -109,6 +178,9 @@ final class LibraryStore: ObservableObject {
         walk(nodes)
         index = map
         detailCache = [:]
+        usedBatches = UsedShots.batches(in: root)
+        usedCache = [:]
+        usedChecked = []
         if let selection, selection != rootID, map[selection] == nil { self.selection = nil }
         revision += 1
     }
@@ -161,7 +233,7 @@ final class LibraryStore: ObservableObject {
                 count += 1
             }
         } catch {
-            ShotStore.shared.flash(error.localizedDescription, seconds: 6)
+            ShotStore.shared.flash(error.localizedDescription, seconds: 8, warning: true)
         }
         refresh()
         if count == 1, let only = gone.first {
@@ -202,7 +274,7 @@ final class LibraryStore: ObservableObject {
                     filed += 1
                 }
             } catch {
-                ShotStore.shared.flash(error.localizedDescription, seconds: 6)
+                ShotStore.shared.flash(error.localizedDescription, seconds: 8, warning: true)
             }
             didFile(filed, into: folder)
             return filed > 0
@@ -226,7 +298,9 @@ final class LibraryStore: ObservableObject {
                     }
                     filed += 1
                 } else if Library.isImportable(url) {
-                    try Library.copyIn(url, into: folder)
+                    let copy = try Library.copyIn(url, into: folder)
+                    // A row dragged from the list: the filed file is now its own.
+                    ShotStore.shared.noteFiled(dragged: url, at: copy)
                     filed += 1
                 } else {
                     skipped += 1
@@ -234,7 +308,7 @@ final class LibraryStore: ObservableObject {
             }
         } catch {
             refresh()
-            ShotStore.shared.flash(error.localizedDescription, seconds: 6)
+            ShotStore.shared.flash(error.localizedDescription, seconds: 8, warning: true)
             return filed
         }
         didFile(filed, into: folder)
@@ -253,7 +327,7 @@ final class LibraryStore: ObservableObject {
                 filed += 1
             }
         } catch {
-            ShotStore.shared.flash(error.localizedDescription, seconds: 6)
+            ShotStore.shared.flash(error.localizedDescription, seconds: 8, warning: true)
         }
         didFile(filed, into: folder)
         if filed == 0 { ShotStore.shared.flash("Nothing arrived from that drag") }
@@ -307,7 +381,7 @@ final class LibraryStore: ObservableObject {
             try work()
         } catch {
             refresh()
-            ShotStore.shared.flash(error.localizedDescription, seconds: 6)
+            ShotStore.shared.flash(error.localizedDescription, seconds: 8, warning: true)
         }
     }
 }

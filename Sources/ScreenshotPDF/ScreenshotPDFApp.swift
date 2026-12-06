@@ -34,6 +34,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         DropReader.clearTemporaryFiles()
         ShotStore.shared.installPasteKey()
+        ShotStore.shared.restoreSession()
+    }
+
+    /// The list is written as it changes; this catches the last half second.
+    func applicationWillTerminate(_ notification: Notification) {
+        ShotStore.shared.saveSession(wait: true)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -59,6 +65,22 @@ struct AppCommands: Commands {
             Button("New Folder…") { library.newFolderParent = library.saveFolder }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
         }
+        // ⌘Z for the list (remove, reorder, rename, clear); typing in a text
+        // field still undoes as usual.
+        CommandGroup(replacing: .undoRedo) {
+            Button(store.undoTitle) { store.undo() }
+                .keyboardShortcut("z")
+            Button(store.redoTitle) { store.redo() }
+                .keyboardShortcut("z", modifiers: [.command, .shift])
+        }
+        // The sidebar selection's actions: the same list as its panel and
+        // its right-click menu.
+        CommandMenu("Library") {
+            ForEach(library.actions(for: library.selectedNodes)) { action in
+                if action.separatorBefore { Divider() }
+                Button(action.title) { action.run() }
+            }
+        }
         CommandGroup(replacing: .saveItem) {
             Button(store.saveScope.isPartial ? "Save \(store.saveScope.indices.count) Selected as PDF" : "Save PDF") { store.save() }
                 .keyboardShortcut("s")
@@ -78,6 +100,9 @@ struct AppCommands: Commands {
                 .keyboardShortcut("v", modifiers: [.command, .shift])
             Toggle("Collect Copied Screenshots", isOn: $store.collecting)
                 .keyboardShortcut("k", modifiers: [.command, .shift])
+            Button("Deselect All Screenshots") { store.clearSelection() }
+                .keyboardShortcut("a", modifiers: [.command, .shift])
+                .disabled(store.selection.isEmpty)
             Button("Remove All Screenshots") { store.clear() }
                 .disabled(store.shots.isEmpty)
         }

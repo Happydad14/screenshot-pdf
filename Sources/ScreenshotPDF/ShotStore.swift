@@ -11,6 +11,8 @@ struct Shot: Identifiable {
     let pixelHeight: Int
     let thumbnail: NSImage
     let digest: String
+    /// The file it was added from, if it came from one.
+    var sourceURL: URL?
 }
 
 struct SavedPDF {
@@ -21,6 +23,10 @@ struct SavedPDF {
     /// How many screenshots went into the PDF, and how many the list held.
     let screenshotCount: Int
     let listCount: Int
+    /// The rows that went into it.
+    let shotIDs: Set<Shot.ID>
+    /// Where its screenshots were kept (`Used Screenshots/<name>`), if they were.
+    let usedFolder: URL?
 }
 
 struct WorkProgress {
@@ -34,7 +40,14 @@ final class ShotStore: ObservableObject {
     static let shared = ShotStore()
 
     @Published var shots: [Shot] = [] {
-        didSet { NSApp?.dockTile.badgeLabel = shots.isEmpty ? nil : "\(shots.count)" }
+        didSet {
+            NSApp?.dockTile.badgeLabel = shots.isEmpty ? nil : "\(shots.count)"
+            scheduleSessionSave()
+        }
+    }
+    /// The PDF each row was last saved into (its file name).
+    @Published private(set) var savedIn: [Shot.ID: String] = [:] {
+        didSet { scheduleSessionSave() }
     }
     @Published var selection = Set<Shot.ID>()
     /// A drag is hovering over the list (lights up the empty state).
@@ -42,9 +55,13 @@ final class ShotStore: ObservableObject {
     @Published var progress: WorkProgress?
     @Published var lastSaved: SavedPDF?
     @Published var notice: String?
+    /// The notice reports a problem (drawn in orange).
+    @Published var noticeIsWarning = false
     /// The PDF's name as typed (or suggested); the folder and date are added
     /// around it (see `LibraryStore.fileName(for:)`).
-    @Published var batchName = ""
+    @Published var batchName = "" {
+        didSet { scheduleSessionSave() }
+    }
     @Published var suggesting = false
     @Published var collecting = false {
         didSet {
@@ -110,6 +127,169 @@ final class ShotStore: ObservableObject {
         return scope.isPartial ? "Save \(scope.indices.count) Selected" : "Save PDF"
     }
 
+    func clearSelection() {
+        if !selection.isEmpty { selection = [] }
+    }
+
+    // MARK: Undo
+
+    /// ⌘Z for the list: adding, removing, reordering, renaming and clearing.
+    /// A screenshot that was only ever copied exists nowhere else, so taking
+    /// one off the list must be reversible.
+    let undoManager = UndoManager()
+
+    private struct ListState {
+        let shots: [Shot]
+        let selection: Set<Shot.ID>
+        let batchName: String
+    }
+
+    private func undoable(_ name: String, _ change: () -> Void) {
+        let before = ListState(shots: shots, selection: selection, batchName: batchName)
+        change()
+        registerUndo(name, restoring: before)
+    }
+
+    private func registerUndo(_ name: String, restoring state: ListState) {
+        undoManager.registerUndo(withTarget: self) { store in
+            MainActor.assumeIsolated {
+                let current = ListState(shots: store.shots, selection: store.selection, batchName: store.batchName)
+                store.shots = state.shots
+                store.selection = state.selection
+                store.batchName = state.batchName
+                store.registerUndo(name, restoring: current)
+            }
+        }
+        undoManager.setActionName(name)
+    }
+
+    var undoTitle: String { undoManager.canUndo ? undoManager.undoMenuItemTitle : "Undo" }
+    var redoTitle: String { undoManager.canRedo ? undoManager.redoMenuItemTitle : "Redo" }
+
+    /// Edit ▸ Undo. In a text field it undoes the typing, as usual.
+    func undo() {
+        if let text = NSApp.keyWindow?.firstResponder as? NSTextView {
+            text.undoManager?.undo()
+        } else if undoManager.canUndo {
+            undoManager.undo()
+        } else {
+            NSSound.beep()
+        }
+    }
+
+    func redo() {
+        if let text = NSApp.keyWindow?.firstResponder as? NSTextView {
+            text.undoManager?.redo()
+        } else if undoManager.canRedo {
+            undoManager.redo()
+        } else {
+            NSSound.beep()
+        }
+    }
+
+    // MARK: The list between launches
+
+    /// False until the last session has been read back, so an early change
+    /// can't overwrite it.
+    private var sessionReady = false
+    private var sessionWork: DispatchWorkItem?
+    private static let sessionQueue = DispatchQueue(label: "Screenshot PDF session", qos: .utility)
+
+    nonisolated static var sessionFolder: URL {
+        if let path = UserDefaults.standard.string(forKey: "sessionPath") {
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
+        return SessionStore.defaultFolder()
+    }
+
+    private func scheduleSessionSave() {
+        guard sessionReady else { return }
+        sessionWork?.cancel()
+        let work = DispatchWorkItem {
+            MainActor.assumeIsolated { ShotStore.shared.saveSession() }
+        }
+        sessionWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+    }
+
+    /// Writes the list to the session folder (Application Support), so it is
+    /// there again at the next launch. `wait` is for quitting.
+    func saveSession(wait: Bool = false) {
+        guard sessionReady else { return }
+        sessionWork?.cancel()
+        sessionWork = nil
+        var bytes: [String: Data] = [:]
+        var entries: [SessionFile.Entry] = []
+        for shot in shots {
+            let entry = SessionFile.Entry(digest: shot.digest,
+                                          ext: ImageLoading.fileExtension(for: shot.data) ?? "png",
+                                          name: shot.name,
+                                          source: shot.sourceURL?.path,
+                                          savedIn: savedIn[shot.id])
+            entries.append(entry)
+            bytes[entry.fileName] = shot.data
+        }
+        let session = SessionFile(batchName: batchName, entries: entries)
+        let folder = Self.sessionFolder
+        let images = bytes
+        if wait {
+            Self.sessionQueue.sync { Self.writeSession(session, images: images, to: folder) }
+        } else {
+            Self.sessionQueue.async { Self.writeSession(session, images: images, to: folder) }
+        }
+    }
+
+    nonisolated private static func writeSession(_ session: SessionFile, images: [String: Data], to folder: URL) {
+        do {
+            try SessionStore.write(session, data: { images[$0.fileName] }, to: folder)
+        } catch {
+            // The list stays in memory; the next change tries again.
+        }
+    }
+
+    /// At launch: puts back the list as it was when the app last ran.
+    func restoreSession() {
+        let folder = Self.sessionFolder
+        Task.detached(priority: .userInitiated) {
+            var restored: [RestoredShot] = []
+            var name = ""
+            if let session = SessionStore.read(from: folder) {
+                name = session.batchName
+                for entry in session.entries {
+                    guard let data = SessionStore.data(for: entry, in: folder),
+                          let prepared = ImageLoading.prepare(data) else { continue }
+                    let shot = Shot(name: entry.name, data: prepared.data,
+                                    pixelWidth: prepared.pixelWidth, pixelHeight: prepared.pixelHeight,
+                                    thumbnail: NSImage(cgImage: prepared.thumbnail, size: .zero),
+                                    digest: entry.digest,
+                                    sourceURL: entry.source.map { URL(fileURLWithPath: $0) })
+                    restored.append(RestoredShot(shot: shot, savedIn: entry.savedIn))
+                }
+            }
+            let shots = restored
+            let batchName = name
+            await MainActor.run { ShotStore.shared.finishRestore(shots, batchName: batchName) }
+        }
+    }
+
+    private func finishRestore(_ restored: [RestoredShot], batchName name: String) {
+        var known = Set(shots.map(\.digest))
+        var fresh: [Shot] = []
+        var saved = savedIn
+        for item in restored where !known.contains(item.shot.digest) {
+            known.insert(item.shot.digest)
+            fresh.append(item.shot)
+            if let pdf = item.savedIn { saved[item.shot.id] = pdf }
+        }
+        if !fresh.isEmpty {
+            shots.insert(contentsOf: fresh, at: 0)
+            savedIn = saved
+        }
+        if batchName.isEmpty { batchName = name }
+        sessionReady = true
+        saveSession()
+    }
+
     // MARK: Adding
 
     func add(_ inputs: [ShotInput], at index: Int? = nil) {
@@ -135,7 +315,9 @@ final class ShotStore: ObservableObject {
         if !fresh.isEmpty {
             let wasEmpty = shots.isEmpty
             let position = min(max(index ?? shots.count, 0), shots.count)
-            shots.insert(contentsOf: fresh, at: position)
+            undoable(fresh.count == 1 ? "Add Screenshot" : "Add \(fresh.count) Screenshots") {
+                shots.insert(contentsOf: fresh, at: position)
+            }
             if wasEmpty && batchName.isEmpty { suggestName(automatic: true) }
         }
         var notes: [String] = []
@@ -194,6 +376,17 @@ final class ShotStore: ObservableObject {
         }
     }
 
+    /// A row dragged onto a library folder was filed there as `file`. That
+    /// file is now the screenshot's own: when the row goes into a PDF, the
+    /// file moves to Used Screenshots rather than staying behind as a copy.
+    func noteFiled(dragged: URL, at file: URL) {
+        let folder = dragged.deletingLastPathComponent()
+        guard folder.deletingLastPathComponent().lastPathComponent == DropReader.dragFolder.lastPathComponent,
+              let id = UUID(uuidString: folder.lastPathComponent),
+              let index = shots.firstIndex(where: { $0.id == id }) else { return }
+        shots[index].sourceURL = file
+    }
+
     @discardableResult
     func pasteFromClipboard(label: String = "Pasted") -> Bool {
         let inputs = PasteboardReader.inputs(from: .general, label: label)
@@ -233,26 +426,37 @@ final class ShotStore: ObservableObject {
     // MARK: Editing
 
     func remove(_ ids: Set<Shot.ID>) {
-        guard !ids.isEmpty else { return }
-        shots.removeAll { ids.contains($0.id) }
-        selection.subtract(ids)
+        let count = shots.filter { ids.contains($0.id) }.count
+        guard count > 0 else { return }
+        undoable(count == 1 ? "Remove Screenshot" : "Remove \(count) Screenshots") {
+            shots.removeAll { ids.contains($0.id) }
+            selection.subtract(ids)
+        }
     }
 
     func rename(_ id: Shot.ID, to name: String) {
         let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty, let index = shots.firstIndex(where: { $0.id == id }) else { return }
-        shots[index].name = clean
+        guard !clean.isEmpty, let index = shots.firstIndex(where: { $0.id == id }),
+              shots[index].name != clean else { return }
+        undoable("Rename Screenshot") {
+            shots[index].name = clean
+        }
     }
 
     func move(from offsets: IndexSet, to destination: Int) {
-        shots.move(fromOffsets: offsets, toOffset: destination)
+        undoable("Reorder") {
+            shots.move(fromOffsets: offsets, toOffset: destination)
+        }
     }
 
     func clear() {
-        shots.removeAll()
-        selection.removeAll()
         lastSaved = nil
-        batchName = ""
+        guard !shots.isEmpty || !batchName.isEmpty else { return }
+        undoable("Clear the List") {
+            shots.removeAll()
+            selection.removeAll()
+            batchName = ""
+        }
     }
 
     // MARK: Naming
@@ -371,11 +575,10 @@ final class ShotStore: ObservableObject {
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         } catch {
-            flash("Can’t use the folder “\(folder.lastPathComponent)”: \(error.localizedDescription)", seconds: 8)
+            flash("Can’t use the folder “\(folder.lastPathComponent)”: \(error.localizedDescription)", seconds: 10, warning: true)
             return
         }
-        let url = Library.uniqueURL(base: library.fileName(for: batchName), ext: "pdf", in: folder, alsoFree: ["md"])
-        compose(to: url)
+        compose(to: library.plannedURL(for: batchName))
     }
 
     /// ⇧⌘S: anywhere, through the standard Save dialog.
@@ -393,8 +596,24 @@ final class ShotStore: ObservableObject {
     }
 
     private func compose(to url: URL) {
-        let sources = shotsToSave.map { SourceImage(name: $0.name, data: $0.data) }
+        let saving = shotsToSave
+        let sources = saving.map { SourceImage(name: $0.name, data: $0.data) }
         let listCount = shots.count
+        let ids = Set(saving.map(\.id))
+        // The screenshots that go into the PDF are kept in "Used Screenshots"
+        // with a record of it. One filed in the library moves there; the
+        // rest (copied, pasted, or files from elsewhere) are written there.
+        let libraryRoot = LibraryStore.shared.root
+        let keepUsed = LibraryStore.shared.keepUsed
+        let usedSources: [UsedSource] = !keepUsed ? [] : saving.map { shot in
+            var filed: URL?
+            if let source = shot.sourceURL, Library.contains(source, root: libraryRoot),
+               !UsedShots.isInside(source, library: libraryRoot),
+               FileManager.default.fileExists(atPath: source.path) {
+                filed = source
+            }
+            return UsedSource(name: shot.name, data: shot.data, digest: shot.digest, libraryFile: filed)
+        }
         var options = ComposeOptions()
         options.title = url.deletingPathExtension().lastPathComponent
         options.recognizeText = recognizeText
@@ -416,21 +635,49 @@ final class ShotStore: ObservableObject {
                     try markdown.write(to: mdURL, atomically: true, encoding: .utf8)
                     textURL = mdURL
                 }
+                var usedFolder: URL?
+                var usedFailure: String?
+                if keepUsed {
+                    do {
+                        let ranges = UsedShots.pageRanges(sourceCount: usedSources.count, pages: result.pages)
+                        usedFolder = try UsedShots.store(usedSources, pages: ranges, for: url,
+                                                         pageCount: result.pageCount, library: libraryRoot).folder
+                    } catch {
+                        usedFailure = error.localizedDescription
+                    }
+                }
                 let saved = SavedPDF(url: url, textURL: textURL, pageCount: result.pageCount,
                                      byteCount: result.byteCount, screenshotCount: count,
-                                     listCount: listCount)
-                await MainActor.run {
-                    ShotStore.shared.progress = nil
-                    ShotStore.shared.lastSaved = saved
-                    LibraryStore.shared.refresh()
-                }
+                                     listCount: listCount, shotIDs: ids, usedFolder: usedFolder)
+                let problem = usedFailure
+                await MainActor.run { ShotStore.shared.didSave(saved, usedProblem: problem) }
             } catch {
                 await MainActor.run {
                     ShotStore.shared.progress = nil
-                    ShotStore.shared.flash("Couldn’t save: \(error.localizedDescription)", seconds: 8)
+                    ShotStore.shared.flash("Couldn’t save: \(error.localizedDescription)", seconds: 10, warning: true)
                 }
             }
         }
+    }
+
+    private func didSave(_ saved: SavedPDF, usedProblem: String?) {
+        progress = nil
+        lastSaved = saved
+        var map = savedIn
+        for id in saved.shotIDs { map[id] = saved.url.lastPathComponent }
+        savedIn = map
+        // Show it where it landed: its folder opens and its row is selected.
+        let library = LibraryStore.shared
+        library.refresh()
+        library.show(saved.url)
+        if let usedProblem {
+            flash("Saved, but its screenshots couldn’t be kept: \(usedProblem)", seconds: 10, warning: true)
+        }
+    }
+
+    /// True when every row on the list is in the PDF just saved.
+    func savedCoversList(_ saved: SavedPDF) -> Bool {
+        shots.allSatisfy { saved.shotIDs.contains($0.id) }
     }
 
     func revealSaved() {
@@ -459,14 +706,21 @@ final class ShotStore: ObservableObject {
         lastChangeCount = NSPasteboard.general.changeCount
     }
 
-    func flash(_ message: String, seconds: Double = 4) {
+    func flash(_ message: String, seconds: Double = 4, warning: Bool = false) {
         notice = message
+        noticeIsWarning = warning
         noticeTask?.cancel()
         noticeTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
             if !Task.isCancelled { ShotStore.shared.notice = nil }
         }
     }
+}
+
+/// A screenshot read back from the last session.
+struct RestoredShot {
+    let shot: Shot
+    let savedIn: String?
 }
 
 /// Reads and decodes off the main thread.
@@ -481,7 +735,7 @@ enum ShotLoader {
         for input in inputs {
             switch input {
             case .data(let data, let name):
-                append(data, name: name, to: &results)
+                append(data, name: name, source: nil, to: &results)
             case .file(let url):
                 let files = ImageLoading.isFolder(url) ? ImageLoading.imageFiles(inFolder: url) : [url]
                 for file in files {
@@ -489,14 +743,14 @@ enum ShotLoader {
                         results.unreadable += 1
                         continue
                     }
-                    append(data, name: file.lastPathComponent, to: &results)
+                    append(data, name: file.lastPathComponent, source: file, to: &results)
                 }
             }
         }
         return results
     }
 
-    private static func append(_ data: Data, name: String, to results: inout Results) {
+    private static func append(_ data: Data, name: String, source: URL?, to results: inout Results) {
         guard let prepared = ImageLoading.prepare(data) else {
             results.unreadable += 1
             return
@@ -504,6 +758,6 @@ enum ShotLoader {
         results.shots.append(Shot(name: name, data: prepared.data,
                                   pixelWidth: prepared.pixelWidth, pixelHeight: prepared.pixelHeight,
                                   thumbnail: NSImage(cgImage: prepared.thumbnail, size: .zero),
-                                  digest: prepared.digest))
+                                  digest: prepared.digest, sourceURL: source))
     }
 }
