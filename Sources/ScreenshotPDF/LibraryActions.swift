@@ -364,13 +364,13 @@ final class QuickLook: NSObject, QLPreviewPanelDataSource {
             return
         }
         guard !urls.isEmpty, let panel = QLPreviewPanel.shared() else { return }
-        let window = NSApp.keyWindow
         self.urls = urls
-        panel.makeKeyAndOrderFront(nil)
+        // Shown without taking the keyboard: the sidebar keeps it, so the
+        // arrow keys still move the selection (the panel follows) and Space
+        // closes the panel again.
+        panel.orderFront(nil)
         panel.dataSource = self
         panel.reloadData()
-        // Hand the keyboard back to the window the files were chosen in.
-        if let window, window !== panel { window.makeKey() }
     }
 
     /// The selection changed while the panel is up: show the new files.

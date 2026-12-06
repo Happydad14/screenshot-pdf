@@ -373,7 +373,11 @@ func typeText(_ text: String) {
     for character in text.lowercased() {
         guard let code = codes[character] else { continue }
         for down in [true, false] {
-            CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)?.post(tap: .cghidEventTap)
+            let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
+            // Say "no modifiers" outright: left alone, a letter typed after a
+            // ⌘ shortcut can still carry ⌘ (and ⌘H hides the app).
+            event?.flags = []
+            event?.post(tap: .cghidEventTap)
             pause(0.03)
         }
     }
