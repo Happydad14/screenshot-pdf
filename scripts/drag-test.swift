@@ -8,6 +8,14 @@
 //   5. a screenshot from the library into the list
 //   6. a screenshot from the library onto another folder (a move)
 //   7. a promised file into the list
+// and then, with clicks and keys:
+//   8. one row selected: Save takes only that row (the PDF has one page)
+//   9. the "Saved …" bar goes away with its ✕
+//  10. a click on the list's empty space clears the selection: ⌘S saves it all
+//  11. Esc dismisses the "Saved …" bar
+//  12. double-clicking a PDF in the sidebar selects it and shows its actions
+//      (and no longer opens Preview)
+//  13. the panel's Quick Look button opens a Quick Look window
 //
 //   swiftc scripts/drag-test.swift -o build/drag-test
 //   build/drag-test LIBRARY FIXTURES OUT
@@ -20,6 +28,7 @@
 // Accessibility permission; without it this prints SKIP and exits 0.
 import AppKit
 import ApplicationServices
+import PDFKit
 import UniformTypeIdentifiers
 
 setvbuf(stdout, nil, _IOLBF, 0)
@@ -210,6 +219,53 @@ func batchNames() -> [String] {
     }
 }
 
+/// The first static text anywhere in the app that contains `fragment`.
+func anyText(containing fragment: String) -> String? {
+    var found: String?
+    _ = find(appElement) { element in
+        guard (attribute(element, kAXRoleAttribute as String) as String?) == (kAXStaticTextRole as String),
+              let value: String = attribute(element, kAXValueAttribute as String),
+              value.contains(fragment) else { return false }
+        found = value
+        return true
+    }
+    return found
+}
+
+func isSelected(_ row: AXUIElement) -> Bool {
+    (attribute(row, kAXSelectedAttribute as String) as Bool?) ?? false
+}
+
+func windowCount() -> Int {
+    (attribute(appElement, kAXWindowsAttribute as String) as [AXUIElement]?)?.count ?? 0
+}
+
+/// Every PDF in the test library, as paths relative to it.
+func pdfs() -> Set<String> {
+    var result = Set<String>()
+    let enumerator = FileManager.default.enumerator(atPath: library.path)
+    while let item = enumerator?.nextObject() as? String {
+        if (item as NSString).pathExtension.lowercased() == "pdf" { result.insert(item) }
+    }
+    return result
+}
+
+func pageCount(_ relative: String) -> Int {
+    PDFDocument(url: library.appendingPathComponent(relative))?.pageCount ?? 0
+}
+
+// MARK: Keys
+
+func key(_ code: CGKeyCode, flags: CGEventFlags = []) {
+    for down in [true, false] {
+        let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
+        event?.flags = flags
+        event?.post(tap: .cghidEventTap)
+        pause(0.08)
+    }
+    pause(0.4)
+}
+
 // MARK: Mouse
 
 func post(_ type: CGEventType, _ point: CGPoint) {
@@ -228,6 +284,20 @@ func click(_ point: CGPoint) {
     pause(0.08)
     post(.leftMouseUp, point)
     pause(0.4)
+}
+
+func doubleClick(_ point: CGPoint) {
+    post(.mouseMoved, point)
+    pause(0.1)
+    for count in 1...2 {
+        for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+            let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
+            event?.setIntegerValueField(.mouseEventClickState, value: Int64(count))
+            event?.post(tap: .cghidEventTap)
+            pause(0.06)
+        }
+    }
+    pause(0.6)
 }
 
 func drag(from start: CGPoint, to end: CGPoint) {
@@ -430,6 +500,101 @@ func runSteps() -> Int32 {
         check("7-promise-to-list", false, "list not found")
     }
 
+    // The drag sources are done with; their window would cover the Save button.
+    DispatchQueue.main.sync { window.orderOut(nil) }
+
+    // 8. One row selected → Save takes only that row
+    activateTarget(target)
+    let listed = rows(of: "batch-table").count
+    let pdfsAtStart = pdfs()
+    var firstPDF: String?
+    if let row = rows(of: "batch-table").first(where: { texts(in: $0).contains { $0.hasPrefix("01-company") } }).flatMap(frame),
+       element(identifier: "save-button") != nil {
+        click(grabPoint(row))
+        let label = "1 of \(listed) screenshots selected"
+        let announced = waitFor(4) { anyText(containing: label) != nil }
+        if let button = element(identifier: "save-button").flatMap(frame) { click(center(button)) }
+        let saved = waitFor(30) { pdfs().subtracting(pdfsAtStart).count == 1 }
+        firstPDF = pdfs().subtracting(pdfsAtStart).first
+        pause(0.5)
+        let pages = firstPDF.map(pageCount) ?? 0
+        check("8-save-selected: with 1 of \(listed) rows selected, Save says so and the PDF holds that row only",
+              announced && saved && pages == 1 && rows(of: "batch-table").count == listed,
+              "announced \(announced), new PDFs \(pdfs().subtracting(pdfsAtStart)), pages \(pages), rows \(rows(of: "batch-table").count)")
+    } else {
+        check("8-save-selected", false, "the 01-company row or the Save button wasn't found")
+    }
+
+    // 9. The "Saved …" bar stays until its ✕ is clicked
+    if waitFor(6, { element(identifier: "saved-banner-close") != nil }) {
+        let counted = anyText(containing: "1 of \(listed) screenshots ·") != nil
+        pause(5) // no timeout: it is still there
+        let stayed = element(identifier: "saved-banner-close") != nil
+        if let close = element(identifier: "saved-banner-close").flatMap(frame) { click(center(close)) }
+        check("9-dismiss-banner: the Saved bar counts what was saved, stays, and goes away with its ✕",
+              counted && stayed && waitFor(4) { element(identifier: "saved-banner-close") == nil },
+              "counted \(counted), stayed \(stayed)")
+    } else {
+        check("9-dismiss-banner", false, "no Saved bar appeared")
+    }
+
+    // 10. Empty space clears the selection → ⌘S saves the whole list
+    let pdfsBeforeAll = pdfs()
+    if let empty = listDropPoint() {
+        click(empty)
+        let cleared = waitFor(4) { anyText(containing: "screenshots selected") == nil }
+        key(1, flags: .maskCommand) // ⌘S
+        let saved = waitFor(40) { pdfs().subtracting(pdfsBeforeAll).count == 1 }
+        pause(0.5)
+        let pages = pdfs().subtracting(pdfsBeforeAll).first.map(pageCount) ?? 0
+        check("10-save-all: a click on empty space clears the selection, and ⌘S saves every row",
+              cleared && saved && pages >= listed,
+              "cleared \(cleared), new PDFs \(pdfs().subtracting(pdfsBeforeAll)), pages \(pages) for \(listed) rows")
+    } else {
+        check("10-save-all", false, "list not found")
+    }
+
+    // 11. Esc acknowledges the bar
+    if waitFor(6, { element(identifier: "saved-banner-close") != nil }) {
+        key(53) // Esc
+        check("11-escape-banner: Esc dismisses the Saved bar",
+              waitFor(4) { element(identifier: "saved-banner-close") == nil })
+    } else {
+        check("11-escape-banner", false, "no Saved bar appeared")
+    }
+
+    // 12. Double-click a PDF in the sidebar: selected, actions shown, not opened
+    let previewID = "com.apple.Preview"
+    let previewWasRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: previewID).isEmpty
+    let pdfName = firstPDF.map { (($0 as NSString).lastPathComponent as NSString).deletingPathExtension } ?? ""
+    if !pdfName.isEmpty, waitFor(6, { outlineRow(pdfName) != nil }), let row = outlineRow(pdfName).flatMap(frame) {
+        doubleClick(center(row))
+        let selected = waitFor(4) { outlineRow(pdfName).map(isSelected) ?? false }
+        let panel = waitFor(4) {
+            element(identifier: "panel-open") != nil && element(identifier: "panel-copyPDF") != nil
+                && element(identifier: "panel-move") != nil && anyText(containing: "· 1 page ·") != nil
+        }
+        pause(2)
+        let previewOpened = !previewWasRunning
+            && !NSRunningApplication.runningApplications(withBundleIdentifier: previewID).isEmpty
+        check("12-double-click-pdf: double-clicking a PDF selects it and shows its actions, without opening it",
+              selected && panel && !previewOpened,
+              "selected \(selected), panel \(panel), Preview opened \(previewOpened)")
+    } else {
+        check("12-double-click-pdf", false, "the saved PDF’s row (\(pdfName)) wasn't found in the sidebar")
+    }
+
+    // 13. Quick Look from the panel
+    let windowsBefore = windowCount()
+    if let button = element(identifier: "panel-quickLook").flatMap(frame) {
+        click(center(button))
+        check("13-quick-look: the panel's Quick Look button opens a Quick Look window",
+              waitFor(8) { windowCount() > windowsBefore }, "windows \(windowsBefore) → \(windowCount())")
+        key(53) // Esc closes it
+    } else {
+        check("13-quick-look", false, "no Quick Look button in the panel")
+    }
+
     print(failures == 0 ? "All drag steps passed" : "\(failures) drag step(s) failed")
     return failures == 0 ? 0 : 1
 }
@@ -439,7 +604,7 @@ DispatchQueue.global(qos: .userInitiated).async {
     DispatchQueue.main.async { exit(code) }
 }
 // Give up rather than hang CI.
-DispatchQueue.main.asyncAfter(deadline: .now() + 240) {
+DispatchQueue.main.asyncAfter(deadline: .now() + 480) {
     print("FAIL: drag test timed out")
     exit(1)
 }

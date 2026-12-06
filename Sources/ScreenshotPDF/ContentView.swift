@@ -77,6 +77,11 @@ struct ContentView: View {
     private var subtitle: String {
         let count = store.shots.count
         guard count > 0 else { return "Paste, drop or collect screenshots" }
+        let scope = store.saveScope
+        if scope.isPartial {
+            let pages = store.shotsToSave.reduce(0) { $0 + store.pageCount(for: $1) }
+            return "\(scope.indices.count) of \(count) screenshots selected → \(pages) page\(pages == 1 ? "" : "s")"
+        }
         let pages = store.pageCount
         return "\(count) screenshot\(count == 1 ? "" : "s") → \(pages) page\(pages == 1 ? "" : "s")"
     }
@@ -186,23 +191,26 @@ struct BottomBar: View {
                 }
                 .buttonStyle(.borderless)
                 .disabled(store.shots.isEmpty || store.suggesting)
-                .help("Suggest a name from the heading in the first screenshot (⌥⌘L)")
+                .help("Suggest a name from the heading in the first screenshot, or the first selected one (⌥⌘L)")
                 Spacer(minLength: 8)
                 Button {
                     store.save()
                 } label: {
-                    Label("Save PDF", systemImage: "doc.richtext")
+                    Label(store.saveButtonTitle, systemImage: "doc.richtext")
                         .padding(.horizontal, 6)
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .disabled(store.shots.isEmpty || store.progress != nil)
-                .help("Save into the selected folder (⌘S). ⇧⌘S saves somewhere else.")
+                .accessibilityIdentifier("save-button")
+                .help(store.saveScope.isPartial
+                      ? "Saves only the selected screenshots, in list order (⌘S). Click empty space in the list to save them all."
+                      : "Save into the selected folder (⌘S). ⇧⌘S saves somewhere else.")
             }
             HStack(spacing: 12) {
                 status
                 Spacer()
-                Text("Saves as “\(library.fileName(for: store.batchName)).pdf”")
+                Text(savesAsLine)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -210,6 +218,11 @@ struct BottomBar: View {
             }
         }
         .padding(14)
+    }
+
+    private var savesAsLine: String {
+        let name = "Saves as “\(library.fileName(for: store.batchName)).pdf”"
+        return store.saveScope.isPartial ? "\(store.saveCountLabel) selected · \(name)" : name
     }
 
     @ViewBuilder private var status: some View {
@@ -249,7 +262,7 @@ struct SavedBanner: View {
         library.refresh()
         if let node = library.node(saved.url.path) {
             library.renameTarget = node
-            store.lastSaved = nil
+            store.dismissSaved()
         } else {
             store.flash("Rename it in Finder: it was saved outside the library")
         }
@@ -257,9 +270,7 @@ struct SavedBanner: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(nsImage: NSWorkspace.shared.icon(forFile: saved.url.path))
-                .resizable()
-                .frame(width: 36, height: 36)
+            Image(nsImage: PDFIcon.image(side: 36))
                 .onDrag { NSItemProvider(contentsOf: saved.url) ?? NSItemProvider() }
                 .help("Drag this PDF into Claude or Codex")
             VStack(alignment: .leading, spacing: 3) {
@@ -276,6 +287,18 @@ struct SavedBanner: View {
             Button("Copy PDF") { store.copySaved() }
                 .help("Put the PDF on the clipboard as a file, then paste it into a chat")
             Button("New Batch") { store.clear() }
+                .help("Empty the list and start over. The saved PDF stays in its folder.")
+            Button {
+                store.dismissSaved()
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 16))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Dismiss")
+            .accessibilityIdentifier("saved-banner-close")
+            .help("Dismiss this message (Esc). The PDF stays where it was saved.")
         }
         .padding(10)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.green.opacity(0.12)))
@@ -283,7 +306,8 @@ struct SavedBanner: View {
 
     private var summary: String {
         let size = ByteCountFormatter.string(fromByteCount: Int64(saved.byteCount), countStyle: .file)
-        var text = "\(saved.screenshotCount) screenshots · \(saved.pageCount) pages · \(size)"
+        var text = BatchSelection.countLabel(saving: saved.screenshotCount, of: saved.listCount)
+        text += " · \(saved.pageCount) page\(saved.pageCount == 1 ? "" : "s") · \(size)"
         if let textURL = saved.textURL { text += " · text in “\(textURL.lastPathComponent)”" }
         text += " · drag the icon into a chat"
         return text

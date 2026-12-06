@@ -16,20 +16,24 @@ install, and `HANDOFF.md` for the latest state.
   `TextRecognition` (Apple Vision OCR, reading order), `PDFComposer` (parallel
   prepare, then pages written in order, invisible text layer, Markdown),
   `Library` (the folder tree: scan, create, rename, move, copy in, trash;
-  a PDF's `.md` always travels with it; never overwrites) and
-  `NameSuggester` (largest real-word OCR line → name).
+  a PDF's `.md` always travels with it; never overwrites),
+  `NameSuggester` (largest real-word OCR line → name) and `BatchSelection`
+  (which rows a save takes: the selected ones, or all).
 - `Sources/ScreenshotPDF/`: the app. `ShotStore` (the batch, ⌘V key monitor,
   Collect clipboard polling, naming, save), `ShotTable` (the list, an
   NSTableView), `LibraryStore` + `LibraryOutline` (the sidebar tree, an
-  NSOutlineView) + `LibrarySidebar` (its prompts, footer and Settings),
+  NSOutlineView) + `LibraryActions` (the one list of actions behind both the
+  right-click menu and the action panel under the tree; the red PDF icon;
+  Quick Look) + `LibrarySidebar` (its prompts, footer and Settings),
   `PasteboardReader` (clipboard and `DropReader`: files, promised files,
   image bytes), `ContentView`.
 - `Sources/shotpdf/`: the CLI twin (`-o`, `--inspect`).
 - `scripts/build-app.sh [--install]`: builds and ad-hoc signs
   `build/Screenshot PDF.app` and stamps the commit into Info.plist (shown in
   the window footer).
-- `scripts/drag-test.swift`: real-pointer drag-and-drop checks, run by
-  `smoke-test.sh` in CI.
+- `scripts/drag-test.swift`: real-pointer drag-and-drop checks, then clicks
+  and keys (save the selection, dismiss the Saved bar, double-click a PDF),
+  run by `smoke-test.sh` in CI.
 
 ## Rules
 

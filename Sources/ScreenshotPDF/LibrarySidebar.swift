@@ -12,8 +12,11 @@ struct LibrarySidebar: View {
     @State private var draft = ""
 
     var body: some View {
-        LibraryOutline(library: library)
-            .safeAreaInset(edge: .bottom) { footer }
+        VStack(spacing: 0) {
+            LibraryOutline(library: library)
+            SelectionPanel()
+            footer
+        }
             .alert("New Folder", isPresented: newFolderShown) {
                 TextField("Folder name", text: $draft)
                 Button("Create") {
