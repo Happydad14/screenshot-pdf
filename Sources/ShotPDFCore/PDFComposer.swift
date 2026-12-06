@@ -157,7 +157,8 @@ public enum PDFComposer {
         if options.bookmarks, sources.count > 1 {
             // Core Graphics has no Swift spelling for this one, and it reports
             // no errors: the tests read the outline back.
-            let heights = pages.map { CGFloat($0.pixelSize.height * options.pointsPerPixel) }
+            let scale = CGFloat(options.pointsPerPixel)
+            let heights: [CGFloat] = pages.map { $0.pixelSize.height * scale }
             CGPDFContextSetOutline(context, Self.outline(pages: pages.map(\.info), heights: heights) as CFDictionary)
         }
         context.closePDF()
