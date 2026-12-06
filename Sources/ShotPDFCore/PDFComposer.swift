@@ -44,6 +44,9 @@ public struct ComposeOptions {
     /// Page size per pixel. 0.5 treats screenshots as Retina (2x), so a page
     /// opens in Preview at the size it had on screen.
     public var pointsPerPixel: Double = 0.5
+    /// Adds a bookmark per screenshot (its name), so Preview's sidebar and
+    /// other readers can jump to one. Left out for a single screenshot.
+    public var bookmarks: Bool = true
 
     public init() {}
 }
@@ -151,6 +154,9 @@ public enum PDFComposer {
             TextLayer.draw(page.info.lines, in: context, pageSize: size)
             context.endPDFPage()
         }
+        if options.bookmarks, sources.count > 1 {
+            context.setOutline(Self.outline(title: options.title, pages: pages.map(\.info)) as CFDictionary)
+        }
         context.closePDF()
 
         if fileManager.fileExists(atPath: url.path) {
@@ -165,6 +171,24 @@ public enum PDFComposer {
             ? Self.markdown(title: options.title, sourceCount: sources.count, pages: infos)
             : nil
         return ComposeResult(url: url, pageCount: pages.count, byteCount: bytes, pages: infos, markdown: markdown)
+    }
+
+    /// The PDF's bookmarks: one per screenshot, named after it, pointing at
+    /// its first page (a tall capture takes several pages).
+    static func outline(title: String, pages: [PageInfo]) -> [String: Any] {
+        var children: [[String: Any]] = []
+        var seen = Set<Int>()
+        for (offset, page) in pages.enumerated() where !seen.contains(page.sourceIndex) {
+            seen.insert(page.sourceIndex)
+            children.append([
+                kCGPDFOutlineTitle as String: Library.imageBaseName(page.sourceName),
+                kCGPDFOutlineDestination as String: NSNumber(value: offset + 1),
+            ])
+        }
+        return [
+            kCGPDFOutlineTitle as String: title,
+            kCGPDFOutlineChildren as String: children,
+        ]
     }
 
     /// The recognised text, one section per page, for tools that read text

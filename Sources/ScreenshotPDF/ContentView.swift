@@ -45,12 +45,21 @@ struct ContentView: View {
                 }
                 .toggleStyle(.button)
                 .labelStyle(.titleAndIcon)
-                .help("While on, every image you copy is added — ⌃⇧⌘4 copies a screenshot (⇧⌘K)")
+                .accessibilityIdentifier("collect-toggle")
+                .help("While on, every screenshot you take (⌘⇧3, ⌘⇧4, ⌘⇧5) and every image you copy (⌃⇧⌘4) is added (⇧⌘K)")
+                Toggle(isOn: $store.compactRows) {
+                    Label("Compact", systemImage: "list.dash")
+                }
+                .toggleStyle(.button)
+                .labelStyle(.titleAndIcon)
+                .accessibilityIdentifier("compact-toggle")
+                .help("Small rows, to see more of a long list at once (⇧⌘L)")
                 Button { confirmClear = true } label: {
                     Label("Clear", systemImage: "trash")
                 }
                 .disabled(store.shots.isEmpty)
                 .labelStyle(.titleAndIcon)
+                .accessibilityIdentifier("clear-button")
                 .help("Remove all screenshots from the list (⌘Z brings them back)")
             }
         }
@@ -109,7 +118,7 @@ struct EmptyState: View {
                       systemImage: "doc.on.clipboard")
                 Label("Drag in files, a folder, the thumbnail that appears after a screenshot, or screenshots from the library",
                       systemImage: "hand.draw")
-                Label("Turn on Collect (toolbar), then press ⌃⇧⌘4 as often as you like: each one lands here",
+                Label("Turn on Collect (toolbar), then take screenshots as usual (⌘⇧4): each one lands here",
                       systemImage: "record.circle")
                 Label("Drag rows to reorder, onto a folder on the left to file them, or out into a chat",
                       systemImage: "arrow.up.arrow.down")
@@ -139,7 +148,9 @@ struct CollectingBanner: View {
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: "record.circle.fill").foregroundStyle(.red)
-            Text("Collecting: every image you copy is added. ⌃⇧⌘4 copies a screenshot.")
+            Text(store.collectSavedScreenshots
+                 ? "Collecting: take screenshots as usual (⌘⇧4, ⌘⇧3) or copy images (⌃⇧⌘4): each one lands here."
+                 : "Collecting: every image you copy is added. ⌃⇧⌘4 copies a screenshot.")
             Spacer()
             Button("Stop") { store.collecting = false }
         }
@@ -184,6 +195,8 @@ struct BottomBar: View {
                     .textFieldStyle(.roundedBorder)
                     .frame(minWidth: 160, maxWidth: 300)
                     .onSubmit { store.save() }
+                    // A PDF being redone keeps its own name and folder.
+                    .disabled(store.activeRebuild != nil)
                 Button {
                     store.suggestName()
                 } label: {
@@ -228,20 +241,32 @@ struct BottomBar: View {
                         .accessibilityIdentifier("clear-selection")
                         .help("Clear the selection, so Save takes every screenshot (Esc in the list does the same)")
                 }
+                if store.activeRebuild != nil {
+                    Button("Save as New Instead") { store.cancelRebuild() }
+                        .buttonStyle(.link)
+                        .font(.caption)
+                        .accessibilityIdentifier("cancel-rebuild")
+                        .help("Keep the PDF as it is and save this list as a new file")
+                }
                 Text(savesAsLine)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(store.activeRebuild == nil ? Color.secondary : Color.orange)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                    .accessibilityIdentifier("saves-as")
             }
         }
         .padding(14)
     }
 
     /// The exact file ⌘S writes: the name is made unique first, so a second
-    /// save of the same name reads "… 2.pdf" here before it is saved.
+    /// save of the same name reads "… 2.pdf" here before it is saved. While
+    /// a PDF is being redone, it is that PDF.
     private var savesAsLine: String {
-        "Saves as “\(library.plannedURL(for: store.batchName).lastPathComponent)”"
+        if let redo = store.activeRebuild {
+            return "Replaces “\(redo.pdf.lastPathComponent)”"
+        }
+        return "Saves as “\(library.plannedURL(for: store.batchName).lastPathComponent)”"
     }
 
     /// Known before saving: Claude reads page images only up to 100 pages.
@@ -307,7 +332,7 @@ struct SavedBanner: View {
                     .onDrag { NSItemProvider(contentsOf: saved.url) ?? NSItemProvider() }
                     .help("Drag this PDF into Claude or Codex")
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Saved “\(saved.url.lastPathComponent)”")
+                    Text("\(saved.replaced ? "Replaced" : "Saved") “\(saved.url.lastPathComponent)”")
                         .fontWeight(.medium)
                         .lineLimit(1)
                         .truncationMode(.middle)

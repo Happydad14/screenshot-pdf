@@ -101,6 +101,56 @@ final class LibraryStore: ObservableObject {
         return true
     }
 
+    // MARK: Search
+
+    /// What is typed in the sidebar's search field. While it isn't empty the
+    /// sidebar lists `searchHits` instead of the tree.
+    @Published var searchText = "" {
+        didSet { if searchText != oldValue { runSearch() } }
+    }
+    @Published private(set) var searchHits: [SearchHit] = []
+    @Published private(set) var searching = false
+    /// Bumped by ⌘F: the sidebar puts the cursor in its search field.
+    @Published var searchFocusRequests = 0
+
+    var isSearching: Bool {
+        !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Names and PDF text, read once per version of the library.
+    private var searchDocuments: [SearchDocument]?
+    private var searchGeneration = 0
+
+    private func runSearch() {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        searchGeneration += 1
+        guard !query.isEmpty else {
+            searchHits = []
+            searching = false
+            return
+        }
+        searching = true
+        let generation = searchGeneration
+        let version = revision
+        let known = searchDocuments
+        let tree = nodes
+        let storage = UsedShots.root(in: root)
+        Task.detached(priority: .userInitiated) {
+            let documents = known ?? LibrarySearch.documents(for: tree, excluding: storage, pdfText: { PDFText.pages(of: $0) })
+            let hits = LibrarySearch.search(query, in: documents)
+            await MainActor.run {
+                LibraryStore.shared.finishSearch(hits, documents: documents, generation: generation, version: version)
+            }
+        }
+    }
+
+    private func finishSearch(_ hits: [SearchHit], documents: [SearchDocument], generation: Int, version: Int) {
+        if version == revision, searchDocuments == nil { searchDocuments = documents }
+        guard generation == searchGeneration else { return }
+        searchHits = hits
+        searching = false
+    }
+
     // MARK: Used screenshots
 
     /// Every PDF's kept screenshots, newest first (re-read with the tree).
@@ -132,6 +182,17 @@ final class LibraryStore: ObservableObject {
             refresh()
             if !show(batch.folder) { reveal(batch.folder) }
         }
+    }
+
+    /// Puts a PDF's kept screenshots back on the list; Save then replaces
+    /// the PDF instead of making a new one.
+    func redo(_ batch: UsedBatch) {
+        guard let pdf = UsedShots.pdf(for: batch.record, library: root) else {
+            ShotStore.shared.flash("“\(batch.record.pdfName)” is gone, so there is nothing to replace. Add to List makes a new PDF from these screenshots.",
+                                   seconds: 10, warning: true)
+            return
+        }
+        ShotStore.shared.beginRebuild(pdf: pdf, usedFolder: batch.folder)
     }
 
     /// Finds a batch's PDF, also after a rename or a move, and selects it.
@@ -181,8 +242,10 @@ final class LibraryStore: ObservableObject {
         usedBatches = UsedShots.batches(in: root)
         usedCache = [:]
         usedChecked = []
+        searchDocuments = nil
         if let selection, selection != rootID, map[selection] == nil { self.selection = nil }
         revision += 1
+        if isSearching { runSearch() }
     }
 
     func chooseRoot() {

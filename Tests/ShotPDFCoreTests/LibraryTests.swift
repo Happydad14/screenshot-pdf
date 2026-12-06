@@ -430,6 +430,107 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(Library.displayName(of: node(kkr, .folder), root: root), "KKR")
     }
 
+    func testRedoingAPDFReplacesItsBatch() throws {
+        let png = try XCTUnwrap(ImageLoading.encode(smallImage(), as: .png))
+        var options = ComposeOptions()
+        options.recognizeText = false
+        let pdf = root.appendingPathComponent("Deck.pdf")
+        _ = try PDFComposer.compose([SourceImage(name: "one", data: png)], to: pdf, options: options)
+        let first = try UsedShots.store([UsedSource(name: "one", data: png, digest: "aaa")], pages: [1...1],
+                                        for: pdf, pageCount: 1, library: root)
+        XCTAssertEqual(first.folder.lastPathComponent, "Deck")
+
+        // Redone with a second screenshot, saved over the same file.
+        _ = try PDFComposer.compose([SourceImage(name: "one", data: png), SourceImage(name: "two", data: png)],
+                                    to: pdf, options: options)
+        let second = try UsedShots.store(
+            [UsedSource(name: "one", data: png, digest: "aaa"), UsedSource(name: "two", data: png, digest: "bbb")],
+            pages: [1...1, 2...2], for: pdf, pageCount: 2, library: root, replacing: first.folder)
+        XCTAssertEqual(second.folder.lastPathComponent, "Deck", "the new batch takes the old one's name")
+        XCTAssertTrue(exists("Used Screenshots/Deck/01 one.png"))
+        XCTAssertTrue(exists("Used Screenshots/Deck/02 two.png"))
+        XCTAssertFalse(exists("Used Screenshots/Deck 2"), "one folder per PDF")
+        let batches = UsedShots.batches(in: root)
+        XCTAssertEqual(batches.count, 1)
+        XCTAssertEqual(batches.first?.record.shots.count, 2)
+        XCTAssertEqual(UsedShots.batch(for: pdf, among: batches, library: root)?.record, second.record)
+    }
+
+    // MARK: Screenshots macOS saves
+
+    func testWatchNoticesNewScreenshotsOnceTheyAreWritten() throws {
+        let shots = try Library.createFolder(named: "Desktop", in: root)
+        let png = try XCTUnwrap(ImageLoading.encode(smallImage(), as: .png))
+        try png.write(to: shots.appendingPathComponent("Screenshot old.png"))
+        var watch = ScreenshotWatch(folder: shots)
+        XCTAssertEqual(watch.poll(), [], "what was there before is not collected")
+
+        try png.write(to: shots.appendingPathComponent("Screenshot 2026-12-06 at 10.15.32.png"))
+        try png.write(to: shots.appendingPathComponent("Holiday.png"))
+        try Data("x".utf8).write(to: shots.appendingPathComponent("Screenshot notes.txt"))
+        XCTAssertEqual(watch.poll(), [], "a new file is left one look, in case it is still being written")
+        XCTAssertEqual(watch.poll().map(\.lastPathComponent), ["Screenshot 2026-12-06 at 10.15.32.png"],
+                       "only screenshots, not other images saved to the same folder")
+        XCTAssertEqual(watch.poll(), [], "each one once")
+
+        // macOS's own mark counts whatever the file is called.
+        let marked = shots.appendingPathComponent("Bildschirmfoto.png")
+        try png.write(to: marked)
+        XCTAssertFalse(ScreenshotWatch.hasScreenCaptureMark(marked))
+        XCTAssertEqual(setxattr(marked.path, ScreenshotWatch.screenCaptureMark, [UInt8(1)], 1, 0, 0), 0)
+        XCTAssertTrue(ScreenshotWatch.hasScreenCaptureMark(marked))
+        _ = watch.poll()
+        XCTAssertEqual(watch.poll().map(\.lastPathComponent), ["Bildschirmfoto.png"])
+
+        // A file still growing waits.
+        let growing = shots.appendingPathComponent("Screenshot growing.png")
+        try Data(png.prefix(10)).write(to: growing)
+        XCTAssertEqual(watch.poll(), [])
+        try png.write(to: growing)
+        XCTAssertEqual(watch.poll(), [], "its size changed since the last look")
+        XCTAssertEqual(watch.poll().map(\.lastPathComponent), ["Screenshot growing.png"])
+    }
+
+    // MARK: Search
+
+    func testSearchFindsPDFsByTheirTextAndEverythingByName() throws {
+        let kkr = try Library.createFolder(named: "KKR", in: root)
+        try Library.createFolder(named: "Used Screenshots", in: root)
+        try touch("Used Screenshots/Vista fund old.png")
+        try touch("KKR/Deck 2026-12-06.pdf")
+        let markdown = PDFComposer.markdown(title: "Deck", sourceCount: 2, pages: [])
+            + "\n## Page 1 — cover.png\n\nKKR portfolio overview\nRevenue 2026\n"
+            + "\n## Page 2 — funds.png (part 1 of 2)\n\nFund | Vintage | Size\nVista Fund VIII | 2022 | $20bn\n"
+        try markdown.write(to: kkr.appendingPathComponent("Deck 2026-12-06.md"), atomically: true, encoding: .utf8)
+        try touch("KKR/Vista notes.png")
+        try touch("Scanned.pdf")
+
+        XCTAssertEqual(LibrarySearch.pages(ofMarkdown: markdown).map(\.number), [1, 2])
+        XCTAssertTrue(LibrarySearch.pages(ofMarkdown: markdown)[1].text.contains("Vista Fund VIII"))
+
+        let nodes = Library.scan(root)
+        let documents = LibrarySearch.documents(for: nodes, excluding: UsedShots.root(in: root)) { url in
+            url.lastPathComponent == "Scanned.pdf" ? [SearchPage(number: 3, text: "Read from the PDF: Hellman covenant table")] : []
+        }
+        XCTAssertFalse(documents.contains { $0.name == "Vista fund old" }, "the storage is not searched")
+
+        let vista = LibrarySearch.search("vista fund", in: documents)
+        XCTAssertEqual(vista.map(\.url.lastPathComponent), ["Deck 2026-12-06.pdf"],
+                       "both words must appear; the screenshot is only named Vista")
+        XCTAssertEqual(vista.first?.page, 2)
+        XCTAssertFalse(vista.first?.nameMatch ?? true)
+        XCTAssertTrue(vista.first?.snippet?.contains("Vista Fund VIII | 2022") ?? false, "snippet: \(vista.first?.snippet ?? "")")
+
+        XCTAssertEqual(LibrarySearch.search("VISTA", in: documents).map(\.url.lastPathComponent),
+                       ["Vista notes.png", "Deck 2026-12-06.pdf"], "names first, then text")
+        XCTAssertEqual(LibrarySearch.search("deck", in: documents).first?.nameMatch, true)
+        XCTAssertEqual(LibrarySearch.search("kkr", in: documents).first?.kind, .folder)
+        XCTAssertEqual(LibrarySearch.search("hellman", in: documents).first?.page, 3, "a PDF without a text file is read itself")
+        XCTAssertEqual(LibrarySearch.search("kkr revenue", in: documents).map(\.url.lastPathComponent), ["Deck 2026-12-06.pdf"])
+        XCTAssertEqual(LibrarySearch.search("nothing-like-this", in: documents), [])
+        XCTAssertEqual(LibrarySearch.search("   ", in: documents), [])
+    }
+
     // MARK: The list between launches
 
     func testSessionKeepsTheListAndDropsWhatLeftIt() throws {
@@ -449,6 +550,13 @@ final class LibraryTests: XCTestCase {
         XCTAssertNil(SessionStore.data(for: one, in: folder))
         XCTAssertNotNil(SessionStore.data(for: two, in: folder))
         XCTAssertNil(SessionStore.read(from: root.appendingPathComponent("nothing")))
+
+        // A redo in progress is remembered; a session written before that existed still reads.
+        let redoing = SessionFile(batchName: "", entries: [two], rebuildingPDF: "/lib/Deck.pdf", rebuildingFrom: "/lib/Used Screenshots/Deck")
+        try SessionStore.write(redoing, data: { _ in nil }, to: folder)
+        XCTAssertEqual(SessionStore.read(from: folder)?.rebuildingPDF, "/lib/Deck.pdf")
+        try Data(#"{"batchName":"Old","entries":[]}"#.utf8).write(to: folder.appendingPathComponent("session.json"))
+        XCTAssertEqual(SessionStore.read(from: folder), SessionFile(batchName: "Old"))
     }
 
     @discardableResult

@@ -301,8 +301,34 @@ final class LibraryOutlineController: NSObject, NSOutlineViewDataSource, NSOutli
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
         guard let item = item as? LibraryItem else { return nil }
         let cell = (outlineView.makeView(withIdentifier: LibraryCell.identifier, owner: nil) as? LibraryCell) ?? LibraryCell()
-        cell.show(item, root: library.root)
+        cell.show(item, root: library.root, detail: detail(for: item))
         return cell
+    }
+
+    /// A file's second line: when it was saved, and its pages or size in
+    /// pixels. It tells apart PDFs whose names are cut short.
+    private func detail(for item: LibraryItem) -> String? {
+        guard let node = item.node, !node.isFolder else { return nil }
+        var parts = [Self.dayFormatter.string(from: node.modified)]
+        let details = library.details(for: node)
+        if let pages = details.pageCount {
+            parts.append("\(pages) page\(pages == 1 ? "" : "s")")
+        } else if let width = details.pixelWidth, let height = details.pixelHeight {
+            parts.append("\(width) × \(height)")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private static let dayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "d MMM yyyy, HH:mm"
+        return formatter
+    }()
+
+    /// Files take two lines, folders one.
+    func outlineView(_ outlineView: NSOutlineView, heightOfRowByItem item: Any) -> CGFloat {
+        guard let item = item as? LibraryItem else { return 26 }
+        return item.isFolder ? 26 : 38
     }
 
     /// The selected row keeps its accent colour when the sidebar isn't
@@ -560,12 +586,15 @@ final class LibraryCell: NSTableCellView {
 
     private let icon = NSImageView()
     private let label = NSTextField(labelWithString: "")
+    private let sub = NSTextField(labelWithString: "")
     private let badge = NSImageView()
+    private var oneLine: [NSLayoutConstraint] = []
+    private var twoLines: [NSLayoutConstraint] = []
 
     init() {
         super.init(frame: .zero)
         identifier = Self.identifier
-        for view in [icon, label, badge] as [NSView] {
+        for view in [icon, label, sub, badge] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
@@ -573,6 +602,15 @@ final class LibraryCell: NSTableCellView {
         textField = label
         label.lineBreakMode = .byTruncatingMiddle
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        sub.font = .systemFont(ofSize: NSFont.smallSystemFontSize - 1)
+        sub.textColor = .secondaryLabelColor
+        sub.lineBreakMode = .byTruncatingTail
+        sub.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        oneLine = [label.centerYAnchor.constraint(equalTo: centerYAnchor)]
+        twoLines = [
+            label.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+            sub.topAnchor.constraint(equalTo: label.bottomAnchor, constant: 1),
+        ]
         badge.image = NSImage(systemSymbolName: "text.alignleft", accessibilityDescription: "Has a text file")?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 9, weight: .regular))
         badge.contentTintColor = .secondaryLabelColor
@@ -581,8 +619,9 @@ final class LibraryCell: NSTableCellView {
             icon.centerYAnchor.constraint(equalTo: centerYAnchor),
             icon.widthAnchor.constraint(equalToConstant: 18),
             label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 5),
-            label.centerYAnchor.constraint(equalTo: centerYAnchor),
             label.trailingAnchor.constraint(lessThanOrEqualTo: badge.leadingAnchor, constant: -4),
+            sub.leadingAnchor.constraint(equalTo: label.leadingAnchor),
+            sub.trailingAnchor.constraint(lessThanOrEqualTo: badge.leadingAnchor, constant: -4),
             badge.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
             badge.centerYAnchor.constraint(equalTo: centerYAnchor),
             badge.widthAnchor.constraint(equalToConstant: 12),
@@ -605,8 +644,12 @@ final class LibraryCell: NSTableCellView {
         icon.image = PDFIcon.image(side: 18, emphasized: backgroundStyle == .emphasized)
     }
 
-    func show(_ item: LibraryItem, root: URL) {
+    func show(_ item: LibraryItem, root: URL, detail: String?) {
         isPDF = item.node?.kind == .pdf
+        NSLayoutConstraint.deactivate(detail == nil ? twoLines : oneLine)
+        NSLayoutConstraint.activate(detail == nil ? oneLine : twoLines)
+        sub.isHidden = detail == nil
+        sub.stringValue = detail ?? ""
         let storage = UsedShots.isRoot(item.url, library: root)
         let stored = !storage && UsedShots.isInside(item.url, library: root)
         if isPDF {

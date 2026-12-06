@@ -27,6 +27,16 @@ struct SavedPDF {
     let shotIDs: Set<Shot.ID>
     /// Where its screenshots were kept (`Used Screenshots/<name>`), if they were.
     let usedFolder: URL?
+    /// It was saved over the PDF being redone, not as a new file.
+    var replaced = false
+}
+
+/// A PDF being redone: its kept screenshots are back on the list, and Save
+/// writes over the PDF instead of making a new file.
+struct Rebuild: Equatable {
+    let pdf: URL
+    /// The folder of its kept screenshots, replaced along with it.
+    let usedFolder: URL?
 }
 
 struct WorkProgress {
@@ -82,8 +92,26 @@ final class ShotStore: ObservableObject {
     @Published var quality = ImageQuality(rawValue: UserDefaults.standard.string(forKey: "quality") ?? "") ?? .standard {
         didSet { UserDefaults.standard.set(quality.rawValue, forKey: "quality") }
     }
+    /// Small rows, for long lists.
+    @Published var compactRows = ShotStore.bool("compactRows", default: false) {
+        didSet { UserDefaults.standard.set(compactRows, forKey: "compactRows") }
+    }
+    /// Collect also takes screenshots that macOS saves as files (⌘⇧3, ⌘⇧4,
+    /// ⌘⇧5), not only copied ones.
+    @Published var collectSavedScreenshots = ShotStore.bool("collectSavedScreenshots", default: true) {
+        didSet {
+            UserDefaults.standard.set(collectSavedScreenshots, forKey: "collectSavedScreenshots")
+            if collecting { startWatchingScreenshots() }
+        }
+    }
+    /// Set while a PDF is being redone from its kept screenshots.
+    @Published private(set) var rebuild: Rebuild? {
+        didSet { scheduleSessionSave() }
+    }
 
     private var keyMonitor: Any?
+    private var screenshotWatch: ScreenshotWatch?
+    private var collectTicks = 0
     private var collectTimer: Timer?
     private var collectActivity: NSObjectProtocol?
     private var lastChangeCount = 0
@@ -124,7 +152,66 @@ final class ShotStore: ObservableObject {
 
     var saveButtonTitle: String {
         let scope = saveScope
+        if activeRebuild != nil {
+            return scope.isPartial ? "Replace with \(scope.indices.count) Selected" : "Replace PDF"
+        }
         return scope.isPartial ? "Save \(scope.indices.count) Selected" : "Save PDF"
+    }
+
+    // MARK: Redoing a PDF
+
+    /// The redo in progress, while its PDF is still there to replace.
+    var activeRebuild: Rebuild? {
+        guard let rebuild, FileManager.default.fileExists(atPath: rebuild.pdf.path) else { return nil }
+        return rebuild
+    }
+
+    /// Puts a PDF's kept screenshots back on the list, in page order and
+    /// under the names they had, so they can be added to, cut or reordered
+    /// and saved over the same PDF.
+    func beginRebuild(pdf: URL, usedFolder: URL) {
+        let files = ImageLoading.imageFiles(inFolder: usedFolder)
+        guard !files.isEmpty else {
+            flash("No screenshots are kept for “\(pdf.lastPathComponent)”", seconds: 8, warning: true)
+            return
+        }
+        if !shots.isEmpty {
+            let alert = NSAlert()
+            alert.messageText = "Replace the list with the screenshots of “\(pdf.lastPathComponent)”?"
+            alert.informativeText = "The \(shots.count) screenshot\(shots.count == 1 ? "" : "s") on the list now "
+                + "\(shots.count == 1 ? "comes" : "come") off it (⌘Z brings \(shots.count == 1 ? "it" : "them") back). "
+                + "Saving then replaces the PDF instead of making a new one."
+            alert.addButton(withTitle: "Replace List")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        Task.detached(priority: .userInitiated) {
+            let record = UsedShots.record(in: usedFolder)
+            var loaded = ShotLoader.load(files.map { ShotInput.file($0) }).shots
+            for index in loaded.indices {
+                let file = loaded[index].sourceURL?.lastPathComponent
+                if let name = record?.shots.first(where: { $0.file == file })?.name { loaded[index].name = name }
+            }
+            let restored = loaded
+            await MainActor.run { ShotStore.shared.finishRebuild(restored, pdf: pdf, usedFolder: usedFolder) }
+        }
+    }
+
+    private func finishRebuild(_ loaded: [Shot], pdf: URL, usedFolder: URL) {
+        guard !loaded.isEmpty else { return }
+        lastSaved = nil
+        undoable("Redo “\(pdf.deletingPathExtension().lastPathComponent)”") {
+            shots = loaded
+            selection = []
+            rebuild = Rebuild(pdf: pdf, usedFolder: usedFolder)
+        }
+        flash("Add, remove or reorder, then Replace PDF (⌘S) writes over “\(pdf.lastPathComponent)”", seconds: 8)
+    }
+
+    /// "Save as New Instead": the list stays, but Save makes a new file.
+    func cancelRebuild() {
+        guard rebuild != nil else { return }
+        undoable("Save as New") { rebuild = nil }
     }
 
     func clearSelection() {
@@ -142,10 +229,11 @@ final class ShotStore: ObservableObject {
         let shots: [Shot]
         let selection: Set<Shot.ID>
         let batchName: String
+        let rebuild: Rebuild?
     }
 
     private func undoable(_ name: String, _ change: () -> Void) {
-        let before = ListState(shots: shots, selection: selection, batchName: batchName)
+        let before = ListState(shots: shots, selection: selection, batchName: batchName, rebuild: rebuild)
         change()
         registerUndo(name, restoring: before)
     }
@@ -153,10 +241,12 @@ final class ShotStore: ObservableObject {
     private func registerUndo(_ name: String, restoring state: ListState) {
         undoManager.registerUndo(withTarget: self) { store in
             MainActor.assumeIsolated {
-                let current = ListState(shots: store.shots, selection: store.selection, batchName: store.batchName)
+                let current = ListState(shots: store.shots, selection: store.selection, batchName: store.batchName,
+                                        rebuild: store.rebuild)
                 store.shots = state.shots
                 store.selection = state.selection
                 store.batchName = state.batchName
+                store.rebuild = state.rebuild
                 store.registerUndo(name, restoring: current)
             }
         }
@@ -229,7 +319,8 @@ final class ShotStore: ObservableObject {
             entries.append(entry)
             bytes[entry.fileName] = shot.data
         }
-        let session = SessionFile(batchName: batchName, entries: entries)
+        let session = SessionFile(batchName: batchName, entries: entries,
+                                  rebuildingPDF: rebuild?.pdf.path, rebuildingFrom: rebuild?.usedFolder?.path)
         let folder = Self.sessionFolder
         let images = bytes
         if wait {
@@ -253,8 +344,13 @@ final class ShotStore: ObservableObject {
         Task.detached(priority: .userInitiated) {
             var restored: [RestoredShot] = []
             var name = ""
+            var redo: Rebuild?
             if let session = SessionStore.read(from: folder) {
                 name = session.batchName
+                if let pdf = session.rebuildingPDF {
+                    redo = Rebuild(pdf: URL(fileURLWithPath: pdf),
+                                   usedFolder: session.rebuildingFrom.map { URL(fileURLWithPath: $0, isDirectory: true) })
+                }
                 for entry in session.entries {
                     guard let data = SessionStore.data(for: entry, in: folder),
                           let prepared = ImageLoading.prepare(data) else { continue }
@@ -268,11 +364,12 @@ final class ShotStore: ObservableObject {
             }
             let shots = restored
             let batchName = name
-            await MainActor.run { ShotStore.shared.finishRestore(shots, batchName: batchName) }
+            let rebuild = redo
+            await MainActor.run { ShotStore.shared.finishRestore(shots, batchName: batchName, rebuild: rebuild) }
         }
     }
 
-    private func finishRestore(_ restored: [RestoredShot], batchName name: String) {
+    private func finishRestore(_ restored: [RestoredShot], batchName name: String, rebuild redo: Rebuild?) {
         var known = Set(shots.map(\.digest))
         var fresh: [Shot] = []
         var saved = savedIn
@@ -286,6 +383,7 @@ final class ShotStore: ObservableObject {
             savedIn = saved
         }
         if batchName.isEmpty { batchName = name }
+        if rebuild == nil, !fresh.isEmpty { rebuild = redo }
         sessionReady = true
         saveSession()
     }
@@ -436,12 +534,22 @@ final class ShotStore: ObservableObject {
     /// Where macOS saves screenshots (Screenshot app → Options → Save to),
     /// falling back to the Desktop.
     static func screenshotFolder() -> URL {
+        // For the tests: a folder of their own instead of the real one.
+        if let path = UserDefaults.standard.string(forKey: "screenshotFolderPath") {
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
         if let path = UserDefaults(suiteName: "com.apple.screencapture")?.string(forKey: "location") {
             let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
             if ImageLoading.isFolder(url) { return url }
         }
         return FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory())
+    }
+
+    /// What macOS starts screenshot names with ("Screenshot", unless changed
+    /// with `defaults write com.apple.screencapture name`).
+    static func screenshotPrefix() -> String {
+        UserDefaults(suiteName: "com.apple.screencapture")?.string(forKey: "name") ?? "Screenshot"
     }
 
     // MARK: Editing
@@ -472,11 +580,12 @@ final class ShotStore: ObservableObject {
 
     func clear() {
         lastSaved = nil
-        guard !shots.isEmpty || !batchName.isEmpty else { return }
+        guard !shots.isEmpty || !batchName.isEmpty || rebuild != nil else { return }
         undoable("Clear the List") {
             shots.removeAll()
             selection.removeAll()
             batchName = ""
+            rebuild = nil
         }
     }
 
@@ -556,9 +665,12 @@ final class ShotStore: ObservableObject {
 
     // MARK: Collect
 
-    /// While on, every image copied anywhere (⌃⇧⌘4 copies a screenshot) is
-    /// added, without switching back to this window.
+    /// While on, every screenshot taken (⌘⇧3, ⌘⇧4, ⌘⇧5: macOS saves a file,
+    /// which is picked up from its screenshot folder) and every image copied
+    /// anywhere (⌃⇧⌘4 copies a screenshot) is added, without switching back
+    /// to this window.
     private func startCollecting() {
+        startWatchingScreenshots()
         lastChangeCount = NSPasteboard.general.changeCount
         collectActivity = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiated, .idleSystemSleepDisabled],
@@ -568,7 +680,23 @@ final class ShotStore: ObservableObject {
         }
     }
 
+    /// Screenshots already in the folder are left alone; only ones taken
+    /// from now on are added.
+    private func startWatchingScreenshots() {
+        screenshotWatch = collectSavedScreenshots
+            ? ScreenshotWatch(folder: Self.screenshotFolder(), namePrefix: Self.screenshotPrefix())
+            : nil
+    }
+
+    private func pollScreenshotFolder() {
+        guard collecting, var watch = screenshotWatch else { return }
+        let fresh = watch.poll()
+        screenshotWatch = watch
+        if !fresh.isEmpty { add(fresh.map { ShotInput.file($0) }) }
+    }
+
     private func stopCollecting() {
+        screenshotWatch = nil
         collectTimer?.invalidate()
         collectTimer = nil
         if let activity = collectActivity {
@@ -578,6 +706,9 @@ final class ShotStore: ObservableObject {
     }
 
     private func pollClipboard() {
+        // The folder is looked at about once a second.
+        collectTicks += 1
+        if collectTicks % 3 == 0 { pollScreenshotFolder() }
         let pasteboard = NSPasteboard.general
         guard collecting, pasteboard.changeCount != lastChangeCount else { return }
         lastChangeCount = pasteboard.changeCount
@@ -591,6 +722,11 @@ final class ShotStore: ObservableObject {
     /// from the name field. Never overwrites: a clash becomes "Name 2".
     func save() {
         guard !shots.isEmpty, progress == nil else { return }
+        if let redo = activeRebuild {
+            // Redoing a PDF: write over it, and replace its kept screenshots.
+            compose(to: redo.pdf, replacing: redo)
+            return
+        }
         let library = LibraryStore.shared
         let folder = library.saveFolder
         do {
@@ -616,7 +752,7 @@ final class ShotStore: ObservableObject {
         compose(to: url)
     }
 
-    private func compose(to url: URL) {
+    private func compose(to url: URL, replacing redo: Rebuild? = nil) {
         let saving = shotsToSave
         let sources = saving.map { SourceImage(name: $0.name, data: $0.data) }
         let listCount = shots.count
@@ -642,6 +778,8 @@ final class ShotStore: ObservableObject {
         options.quality = quality
         let writeText = recognizeText && saveTextFile
         let count = sources.count
+        let oldBatch = redo?.usedFolder
+        let replacing = redo != nil
 
         progress = WorkProgress(done: 0, total: count, label: recognizeText ? "Reading text" : "Compressing")
         lastSaved = nil
@@ -655,6 +793,12 @@ final class ShotStore: ObservableObject {
                     let mdURL = url.deletingPathExtension().appendingPathExtension("md")
                     try markdown.write(to: mdURL, atomically: true, encoding: .utf8)
                     textURL = mdURL
+                } else if replacing {
+                    // The old text file would describe the PDF as it was.
+                    let stale = Library.sidecar(of: url)
+                    if FileManager.default.fileExists(atPath: stale.path) {
+                        try? FileManager.default.trashItem(at: stale, resultingItemURL: nil)
+                    }
                 }
                 var usedFolder: URL?
                 var usedFailure: String?
@@ -662,14 +806,16 @@ final class ShotStore: ObservableObject {
                     do {
                         let ranges = UsedShots.pageRanges(sourceCount: usedSources.count, pages: result.pages)
                         usedFolder = try UsedShots.store(usedSources, pages: ranges, for: url,
-                                                         pageCount: result.pageCount, library: libraryRoot).folder
+                                                         pageCount: result.pageCount, library: libraryRoot,
+                                                         replacing: oldBatch).folder
                     } catch {
                         usedFailure = error.localizedDescription
                     }
                 }
                 let saved = SavedPDF(url: url, textURL: textURL, pageCount: result.pageCount,
                                      byteCount: result.byteCount, screenshotCount: count,
-                                     listCount: listCount, shotIDs: ids, usedFolder: usedFolder)
+                                     listCount: listCount, shotIDs: ids, usedFolder: usedFolder,
+                                     replaced: replacing)
                 let problem = usedFailure
                 await MainActor.run { ShotStore.shared.didSave(saved, usedProblem: problem) }
             } catch {
@@ -684,6 +830,8 @@ final class ShotStore: ObservableObject {
     private func didSave(_ saved: SavedPDF, usedProblem: String?) {
         progress = nil
         lastSaved = saved
+        // Still redoing: the next save replaces it again, with its new batch.
+        if saved.replaced, rebuild != nil { rebuild = Rebuild(pdf: saved.url, usedFolder: saved.usedFolder) }
         var map = savedIn
         for id in saved.shotIDs { map[id] = saved.url.lastPathComponent }
         savedIn = map

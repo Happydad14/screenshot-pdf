@@ -25,6 +25,7 @@ struct ScreenshotPDFApp: App {
         Settings {
             SettingsView()
                 .environmentObject(library)
+                .environmentObject(store)
         }
     }
 }
@@ -75,6 +76,14 @@ struct AppCommands: Commands {
         }
         // The sidebar selection's actions: the same list as its panel and
         // its right-click menu.
+        CommandGroup(after: .toolbar) {
+            Toggle("Compact List", isOn: $store.compactRows)
+                .keyboardShortcut("l", modifiers: [.command, .shift])
+        }
+        CommandGroup(after: .textEditing) {
+            Button("Find in Library…") { library.searchFocusRequests += 1 }
+                .keyboardShortcut("f")
+        }
         CommandMenu("Library") {
             ForEach(library.actions(for: library.selectedNodes)) { action in
                 if action.separatorBefore { Divider() }

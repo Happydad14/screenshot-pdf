@@ -20,14 +20,18 @@ install, and `HANDOFF.md` for the latest state.
   `NameSuggester` (largest real-word OCR line → name), `BatchSelection`
   (which rows a save takes: the selected ones, or all), `UsedShots` (the
   "Used Screenshots" storage: one folder per PDF with its original
-  screenshots and `used.json`, the record of the PDF they made) and
-  `SessionStore` (the list between launches).
+  screenshots and `used.json`, the record of the PDF they made),
+  `SessionStore` (the list between launches), `ScreenshotWatch` (new
+  screenshots in macOS's screenshot folder, for Collect) and `LibrarySearch`
+  (names and PDF text).
 - `Sources/ScreenshotPDF/`: the app. `ShotStore` (the batch, ⌘V key monitor,
-  Collect clipboard polling, naming, save, undo, the saved session), `ShotTable` (the list, an
+  Collect clipboard and screenshot-folder polling, naming, save, undo, the
+  saved session, redoing a PDF), `ShotTable` (the list, an
   NSTableView), `LibraryStore` + `LibraryOutline` (the sidebar tree, an
   NSOutlineView) + `LibraryActions` (the one list of actions behind both the
   right-click menu and the action panel under the tree; the red PDF icon;
-  Quick Look) + `LibrarySidebar` (its prompts, footer and Settings),
+  Quick Look) + `LibrarySidebar` (search field and results, the empty-library
+  hint, prompts, footer and Settings),
   `PasteboardReader` (clipboard and `DropReader`: files, promised files,
   image bytes), `ContentView`.
 - `Sources/shotpdf/`: the CLI twin (`-o`, `--inspect`).
@@ -36,7 +40,8 @@ install, and `HANDOFF.md` for the latest state.
   the window footer).
 - `scripts/drag-test.swift`: real-pointer drag-and-drop checks, then clicks
   and keys (save the selection, dismiss the Saved bar, double-click a PDF,
-  Quick Look, used screenshots, undo, the list after a relaunch), run by
+  Quick Look, used screenshots, undo, Collect, search, compact rows, rename,
+  redo and replace a PDF, the list after a relaunch), run by
   `smoke-test.sh` in CI. **Read the screenshots it uploads** (`build/smoke/
   drag-*.png` in the run's artifact) before merging a change to the window:
   the checks say a control exists, the pictures say whether it is usable.

@@ -19,6 +19,17 @@
 //  14. each PDF's screenshots are kept in Used Screenshots with a record of
 //      it, and the PDF's panel leads to them and back
 //  15. Delete removes a row and ⌘Z brings it back
+//  17. Collect picks up a screenshot that macOS saves to its folder
+//  18. the sidebar's search finds a PDF by a word on one of its pages
+//  19. Compact makes the rows small, and back
+//  20. Return renames a row; ⌘Z takes the rename back
+//  21. Esc clears the list's selection
+//  22. after saving one selected row, the Saved bar takes only that row off
+//      the list; ⌘Z puts it back
+//  23. Clear empties the list; ⌘Z brings it back
+//  24. Redo PDF puts a PDF's screenshots back on the list and Save replaces
+//      that PDF (no new file, one folder of kept screenshots); ⌘Z restores
+//      the list
 // and, run again as `drag-test --rows N OUT` after the app was quit and
 // reopened:
 //  16. the list still holds its N screenshots
@@ -277,7 +288,70 @@ func pageCount(_ relative: String) -> Int {
     PDFDocument(url: library.appendingPathComponent(relative))?.pageCount ?? 0
 }
 
+/// Everything an element says about itself, for controls whose label is
+/// folded into the control (SwiftUI buttons).
+func describe(_ element: AXUIElement) -> String {
+    let names = [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXHelpAttribute]
+    let own = names.compactMap { attribute(element, $0 as String) as String? }
+    return (own + texts(in: element)).joined(separator: " | ")
+}
+
+/// A button, checkbox or toolbar item by its identifier, or else by its name.
+func control(_ identifier: String, titled title: String) -> AXUIElement? {
+    if let found = element(identifier: identifier) { return found }
+    return find(appElement) { candidate in
+        let role: String = attribute(candidate, kAXRoleAttribute as String) ?? ""
+        guard role == (kAXButtonRole as String) || role == (kAXCheckBoxRole as String) else { return false }
+        return (attribute(candidate, kAXTitleAttribute as String) as String?) == title
+            || (attribute(candidate, kAXDescriptionAttribute as String) as String?) == title
+    }
+}
+
+func button(titled title: String) -> AXUIElement? {
+    find(appElement) { candidate in
+        (attribute(candidate, kAXRoleAttribute as String) as String?) == (kAXButtonRole as String)
+            && (attribute(candidate, kAXTitleAttribute as String) as String?) == title
+    }
+}
+
+func windowTitles() -> [String] {
+    let windows: [AXUIElement] = attribute(appElement, kAXWindowsAttribute as String) ?? []
+    return windows.compactMap { attribute($0, kAXTitleAttribute as String) as String? }
+}
+
+/// Chooses an item of one of the app's menus (File, Library…).
+func pressMenu(_ menu: String, _ item: String) -> Bool {
+    guard let bar: AXUIElement = attribute(appElement, kAXMenuBarAttribute as String) else { return false }
+    for barItem in children(bar) where (attribute(barItem, kAXTitleAttribute as String) as String?) == menu {
+        for list in children(barItem) {
+            for entry in children(list) where (attribute(entry, kAXTitleAttribute as String) as String?) == item {
+                return AXUIElementPerformAction(entry, kAXPressAction as CFString) == .success
+            }
+        }
+    }
+    return false
+}
+
+func modified(_ relative: String) -> Date {
+    let attributes = try? FileManager.default.attributesOfItem(atPath: library.appendingPathComponent(relative).path)
+    return (attributes?[.modificationDate] as? Date) ?? .distantPast
+}
+
 // MARK: Keys
+
+/// Types text into whatever has the keyboard.
+func typeText(_ text: String) {
+    for character in text.utf16 {
+        for down in [true, false] {
+            let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
+            var unit = character
+            event?.keyboardSetUnicodeString(stringLength: 1, unicodeString: &unit)
+            event?.post(tap: .cghidEventTap)
+            pause(0.02)
+        }
+    }
+    pause(0.4)
+}
 
 func key(_ code: CGKeyCode, flags: CGEventFlags = []) {
     for down in [true, false] {
@@ -619,8 +693,14 @@ func runSteps() -> Int32 {
         let opened = waitFor(8) { windowCount() > windowsBefore }
         pause(2)
         let stayed = windowCount() > windowsBefore
-        check("13-quick-look: the panel's Quick Look button opens a Quick Look window",
-              opened && stayed, "windows \(windowsBefore) → \(windowCount())")
+        // The sidebar still has the keyboard: ↑ selects the PDF above, and
+        // the open panel follows the selection, as in Finder.
+        key(126) // ↑
+        let browsed = waitFor(6) { windowTitles().contains { $0.contains("2026-12-06 2.pdf") || $0.hasSuffix(" 2.pdf") } }
+        key(125) // ↓ back to the first PDF
+        pause(0.6)
+        check("13-quick-look: the panel's Quick Look button opens a Quick Look window, and the arrow keys browse",
+              opened && stayed && browsed, "windows \(windowsBefore) → \(windowCount()), titles \(windowTitles()), browsed \(browsed)")
         key(49) // Space
         check("13b-quick-look-space: Space closes Quick Look again",
               waitFor(5) { windowCount() == windowsBefore }, "windows now \(windowCount())")
@@ -644,9 +724,11 @@ func runSteps() -> Int32 {
         // The batch's folder (named after the PDF) is under Used Screenshots, at the bottom.
         toScreenshots = waitFor(5) { outlineRows(pdfBase).last.map(isSelected) ?? false }
             && waitFor(4) { element(identifier: "panel-showPDF") != nil }
-        if let back = element(identifier: "panel-showPDF").flatMap(frame) {
-            click(center(back))
+        // Back by way of the Library menu, which lists the same actions.
+        if pressMenu("Library", "Show Its PDF") {
             backToPDF = waitFor(5) { outlineRow(pdfName).map(isSelected) ?? false }
+        } else {
+            print("  the Library menu has no “Show Its PDF” item")
         }
     }
     // Step 1 filed 01-company in KKR; once used in a PDF, that file moved to
@@ -674,8 +756,176 @@ func runSteps() -> Int32 {
         check("15-undo-remove", false, "the 01-company row wasn't found")
     }
 
+    runLaterSteps(target: target, firstPDF: firstPDF)
+
     print(failures == 0 ? "All drag steps passed" : "\(failures) drag step(s) failed")
     return failures == 0 ? 0 : 1
+}
+
+/// Steps 17 to 24: what was added after the review.
+func runLaterSteps(target: NSRunningApplication, firstPDF: String?) {
+    let pdfName = firstPDF.map(sidebarName) ?? ""
+    let pdfBase = firstPDF.map { (($0 as NSString).lastPathComponent as NSString).deletingPathExtension } ?? ""
+    func rowFrame(_ prefix: String) -> CGRect? {
+        rows(of: "batch-table").first(where: { texts(in: $0).contains { $0.hasPrefix(prefix) } }).flatMap(frame)
+    }
+    func undo() { key(6, flags: .maskCommand) }
+
+    // 17. Collect: a screenshot saved to the screenshot folder joins the list
+    activateTarget(target)
+    let beforeCollect = rows(of: "batch-table").count
+    if let toggle = control("collect-toggle", titled: "Collect").flatMap(frame) {
+        click(center(toggle))
+        pause(2) // what is in the folder now is not collected
+        let shot = out.appendingPathComponent("shots/Screenshot 2026-12-06 at 10.15.32.png")
+        try? FileManager.default.copyItem(at: fixtures.appendingPathComponent("06-collect.png"), to: shot)
+        let collected = waitFor(12) { rows(of: "batch-table").count == beforeCollect + 1 }
+        check("17-collect-saved: with Collect on, a screenshot saved to the screenshot folder joins the list",
+              collected && FileManager.default.fileExists(atPath: shot.path),
+              "rows \(beforeCollect) → \(rows(of: "batch-table").count)")
+        if let off = control("collect-toggle", titled: "Collect").flatMap(frame) { click(center(off)) }
+    } else {
+        check("17-collect-saved", false, "no Collect button found")
+    }
+    let listed = rows(of: "batch-table").count
+
+    // 18. Search: a word on a page finds the PDF, with the page and the words around it
+    if let field = element(identifier: "library-search").flatMap(frame) {
+        click(center(field))
+        typeText("CHARLIE")
+        let found = waitFor(15) { element(identifier: "search-hit") != nil }
+        let said = element(identifier: "search-hit").map(describe) ?? ""
+        let snippet = said.localizedCaseInsensitiveContains("CHARLIE") && said.contains("p. ")
+        if let hit = element(identifier: "search-hit").flatMap(frame) { click(CGPoint(x: hit.midX, y: hit.minY + 12)) }
+        let selected = waitFor(5) {
+            (element(identifier: "panel-title").map(describe) ?? "").contains(" 2.pdf")
+        }
+        check("18-search: a word from a page finds its PDF, shows the page and the words, and selects it",
+              found && snippet && selected, "found \(found), the hit says “\(said.prefix(160))”, selected \(selected)")
+        if let clear = element(identifier: "library-search-clear").flatMap(frame) { click(center(clear)) }
+        _ = waitFor(4) { element(identifier: "search-hit") == nil }
+    } else {
+        check("18-search", false, "no search field in the sidebar")
+    }
+
+    // 19. Compact rows
+    activateTarget(target)
+    let tall = rows(of: "batch-table").first.flatMap(frame)?.height ?? 0
+    if let toggle = control("compact-toggle", titled: "Compact").flatMap(frame) {
+        click(center(toggle))
+        let small = waitFor(4) { (rows(of: "batch-table").first.flatMap(frame)?.height ?? 999) < 60 }
+        let height = rows(of: "batch-table").first.flatMap(frame)?.height ?? 0
+        check("19-compact-rows: Compact makes the rows small", small && tall > 80, "row height \(tall) → \(height)")
+        if let back = control("compact-toggle", titled: "Compact").flatMap(frame) { click(center(back)) }
+        _ = waitFor(4) { (rows(of: "batch-table").first.flatMap(frame)?.height ?? 0) > 80 }
+    } else {
+        check("19-compact-rows", false, "no Compact button found")
+    }
+
+    // 20. Return renames a row; ⌘Z takes it back
+    if let row = rowFrame("promised-two") {
+        click(grabPoint(row))
+        key(36) // Return
+        pause(1)
+        key(0, flags: .maskCommand) // ⌘A in the name field
+        typeText("Renamed row")
+        key(36)
+        let renamed = waitFor(5) { batchNames().contains("Renamed row") }
+        if let again = rowFrame("Renamed row") { click(grabPoint(again)) }
+        undo()
+        let restored = waitFor(5) { batchNames().contains { $0.hasPrefix("promised-two") } }
+        check("20-rename-undo: Return renames the selected row and ⌘Z takes the rename back",
+              renamed && restored, "renamed \(renamed), restored \(restored), rows \(batchNames())")
+        if !renamed { key(53) } // leave no sheet open
+    } else {
+        check("20-rename-undo", false, "the promised-two row wasn't found")
+    }
+
+    // 21. Esc clears the list's selection
+    if let row = rowFrame("promised-two") {
+        click(grabPoint(row))
+        let chosen = waitFor(4) { anyText(containing: "screenshots selected") != nil }
+        key(53) // Esc
+        check("21-escape-selection: Esc in the list clears the selection, so Save takes everything again",
+              chosen && waitFor(4) { anyText(containing: "screenshots selected") == nil }, "selected first \(chosen)")
+    } else {
+        check("21-escape-selection", false, "the promised-two row wasn't found")
+    }
+
+    // 22. Save one selected row, then take only that row off the list; ⌘Z puts it back
+    let pdfsBeforePartial = pdfs()
+    if let row = rowFrame("promised-two") {
+        click(grabPoint(row))
+        key(1, flags: .maskCommand) // ⌘S
+        let saved = waitFor(30) { pdfs().subtracting(pdfsBeforePartial).count == 1 }
+        var removed = false
+        if waitFor(6, { element(identifier: "saved-banner-remove-saved") != nil }),
+           let remove = element(identifier: "saved-banner-remove-saved").flatMap(frame) {
+            click(center(remove))
+            removed = waitFor(4) { rows(of: "batch-table").count == listed - 1 }
+                && !batchNames().contains { $0.hasPrefix("promised-two") }
+                && element(identifier: "saved-banner-close") == nil
+        }
+        if let any = rows(of: "batch-table").first.flatMap(frame) { click(grabPoint(any)) }
+        undo()
+        let back = waitFor(4) { rows(of: "batch-table").count == listed }
+        check("22-remove-saved: after saving 1 selected row the Saved bar takes only that row off the list; ⌘Z puts it back",
+              saved && removed && back, "saved \(saved), removed only it \(removed), back \(back), rows \(batchNames())")
+    } else {
+        check("22-remove-saved", false, "the promised-two row wasn't found")
+    }
+
+    // 23. Clear empties the list (after asking); ⌘Z brings it back
+    if let clear = control("clear-button", titled: "Clear").flatMap(frame) {
+        click(center(clear))
+        var emptied = false
+        if waitFor(5, { button(titled: "Remove All") != nil }), let confirm = button(titled: "Remove All").flatMap(frame) {
+            click(center(confirm))
+            emptied = waitFor(4) { rows(of: "batch-table").isEmpty }
+        }
+        undo()
+        let back = waitFor(5) { rows(of: "batch-table").count == listed }
+        check("23-clear-undo: Clear empties the list and ⌘Z brings every row back",
+              emptied && back, "emptied \(emptied), back \(back), rows \(batchNames())")
+    } else {
+        check("23-clear-undo", false, "no Clear button found")
+    }
+
+    // 24. Redo a PDF: its screenshots come back, Save replaces it, ⌘Z restores the list
+    let pdfsBeforeRedo = pdfs()
+    let stamp = firstPDF.map(modified) ?? .distantPast
+    if !pdfName.isEmpty, let row = outlineRow(pdfName).flatMap(frame) {
+        click(center(row))
+        var onList = false
+        if waitFor(5, { element(identifier: "panel-redo") != nil }), let redo = element(identifier: "panel-redo").flatMap(frame) {
+            click(center(redo))
+            // The list isn't empty, so it asks first.
+            if waitFor(6, { button(titled: "Replace List") != nil }), let confirm = button(titled: "Replace List").flatMap(frame) {
+                click(center(confirm))
+            }
+            onList = waitFor(10) { rows(of: "batch-table").count == 1 && anyText(containing: "Replaces “") != nil }
+                && batchNames().contains { $0.hasPrefix("01-company") }
+        }
+        pause(1.2) // a later modification time than the first save's
+        if let any = rows(of: "batch-table").first.flatMap(frame) { click(grabPoint(any)); key(53) }
+        key(1, flags: .maskCommand) // ⌘S replaces
+        let replaced = waitFor(30) { anyText(containing: "Replaced “") != nil }
+        pause(0.5)
+        let noNewFile = pdfs() == pdfsBeforeRedo
+        let rewritten = (firstPDF.map(modified) ?? .distantPast) > stamp && (firstPDF.map(pageCount) ?? 0) == 1
+        let oneBatch = images(in: "Used Screenshots/\(pdfBase)").count == 1
+            && !FileManager.default.fileExists(atPath: library.appendingPathComponent("Used Screenshots/\(pdfBase) 4").path)
+        key(53) // dismiss the Saved bar
+        if let any = rows(of: "batch-table").first.flatMap(frame) { click(grabPoint(any)) }
+        undo()
+        let back = waitFor(5) { rows(of: "batch-table").count == listed && anyText(containing: "Replaces “") == nil }
+        check("24-redo-replace: Redo PDF puts its screenshots on the list, Save replaces the PDF, ⌘Z restores the list",
+              onList && replaced && noNewFile && rewritten && oneBatch && back,
+              "on the list \(onList), replaced \(replaced), no new file \(noNewFile), rewritten \(rewritten), "
+                  + "one folder of kept screenshots \(oneBatch), list back \(back): \(batchNames())")
+    } else {
+        check("24-redo-replace", false, "the first PDF’s row (\(pdfName)) wasn't found")
+    }
 }
 
 /// `drag-test --rows N OUT`: the list holds N screenshots (after a relaunch).
@@ -701,7 +951,7 @@ DispatchQueue.global(qos: .userInitiated).async {
     DispatchQueue.main.async { exit(code) }
 }
 // Give up rather than hang CI.
-DispatchQueue.main.asyncAfter(deadline: .now() + 480) {
+DispatchQueue.main.asyncAfter(deadline: .now() + 900) {
     print("FAIL: drag test timed out")
     exit(1)
 }

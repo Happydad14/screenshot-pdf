@@ -8,10 +8,12 @@ file instead of many images.
 - **Add screenshots any way you like:** ⌘V (one image, or many files copied in
   Finder), drag and drop (files, a folder, or the floating thumbnail right
   after a screenshot), **Add Files…**, drop images on the Dock icon, or
-  **Collect**: switch it on, then press **⌃⇧⌘4** as often as you like. Every
-  screenshot you copy lands in the list without you switching windows.
+  **Collect**: switch it on, then take screenshots the usual way (**⌘⇧4**,
+  **⌘⇧3**, **⌘⇧5**) or copy them (**⌃⇧⌘4**) as often as you like. Every one
+  lands in the list without you switching windows.
 - **Reorder** by dragging rows. **Delete** removes the selected rows,
   double-click or Space previews one, and exact duplicates are skipped.
+  **Compact** (toolbar, ⇧⌘L) makes the rows small for long lists.
 - **Save only some of them:** select rows (⌘-click or ⇧-click for several)
   and the button reads **Save 3 Selected**: the PDF holds just those, in list
   order. With nothing selected it saves them all: click **Save All Instead**
@@ -59,6 +61,9 @@ Claude Code and Codex see exactly what the app shows.
   (recoverable; ⌘⌫ too). Right-click and the **Library** menu offer the same
   list. PDFs carry a red "PDF" icon; screenshots keep the picture icon.
   Double-clicking a folder opens or closes it.
+- **Two lines per file:** under each PDF or screenshot the sidebar shows when
+  it was saved and its pages (or size in pixels), so two PDFs with long,
+  similar names can still be told apart.
 - **Names in the sidebar:** inside the folder `KKR`, the PDF
   `KKR - Portfolio 2026-12-02.pdf` is listed as *Portfolio 2026-12-02*: the
   folder already says KKR, and the room goes to the part that tells files
@@ -82,6 +87,44 @@ Claude Code and Codex see exactly what the app shows.
   right-click → Rename). The name
   labels its page in the PDF's text and in the `.md` file (`## Page 3 — KKR
   portfolio list`), which helps Claude cite pages.
+
+## Collect: screenshots without switching windows
+
+With **Collect** on (toolbar, ⇧⌘K), the app adds:
+
+- **Screenshots macOS saves as files** (⌘⇧3, ⌘⇧4, ⌘⇧5): it watches the
+  folder macOS saves them to (the Desktop unless you changed it in the
+  Screenshot app's Options) and adds each new one a second or two after it
+  appears. With the floating thumbnail on, macOS writes the file when the
+  thumbnail goes away, so it arrives about five seconds later. The file
+  stays where macOS put it. Only screenshots are taken (macOS marks them),
+  not other images saved to that folder, and not ones already there when
+  Collect was switched on. macOS may ask once to let the app see the folder.
+- **Images you copy** (⌃⇧⌘4 copies a screenshot instead of saving it).
+
+Settings → Collect turns the first part off.
+
+## Search
+
+The field at the top of the sidebar (⌘F) finds PDFs by **what they say**
+and PDFs, screenshots and folders by name. Type any words (`vista fund`):
+every word must appear, in the name or somewhere in the PDF's text; case and
+accents don't matter. Each PDF found shows the page and the words around the
+first match. Click a result to select it (its actions appear in the panel
+below, and it can be dragged into a chat); clear the field to go back to the
+folders with it still selected. The text comes from the `.md` beside each
+PDF, or from the PDF itself when it has none. Used Screenshots is left out.
+
+## Redoing a PDF
+
+To add a page, drop one or change the order of a PDF you already saved:
+select it → **Redo PDF…** (or select its folder under Used Screenshots). Its
+screenshots come back on the list in page order under their own names. Change
+the list, then **Replace PDF** (⌘S) writes over the same file: same name, same
+folder, no ` 2`. Its text file and its kept screenshots are replaced with it
+(the old screenshots go to the Trash). **Save as New Instead** in the bottom
+line keeps the PDF and saves a new file. ⌘Z undoes the Redo, putting back the
+list you had.
 
 ## Used Screenshots: the originals behind each PDF
 
@@ -113,6 +156,10 @@ actually on screen. So each save stores them in the library's
   Used screenshots**.
 
 ## What makes the PDF work well for Claude and Codex
+
+Every PDF also carries **bookmarks**, one per screenshot under its name, so
+Preview's sidebar (View → Table of Contents) and other readers can jump to a
+screenshot; a tall capture's bookmark opens its first page.
 
 | Option (bottom of the window) | Default | Why |
 |---|---|---|
@@ -192,8 +239,9 @@ folder, Finder file → folder, screenshot-thumbnail promise → library and
 list, library → list and folder, reorder), then clicks and types (save one
 selected row and count the PDF's pages, dismiss the Saved bar by ✕ and by
 Esc, double-click a PDF, Quick Look, the used screenshots and their record,
-Delete then ⌘Z, and the list after a quit and relaunch) and checks the
-results; locally it
+Delete then ⌘Z, Collect from the screenshot folder, search by a word on a
+page, compact rows, rename and undo, redo and replace a PDF, and the list
+after a quit and relaunch) and checks the results; locally it
 runs only with `DRAG_TEST=1`, since it repoints the app at a test library.
 
 Drag and drop lives in AppKit (`LibraryOutline` is an NSOutlineView,

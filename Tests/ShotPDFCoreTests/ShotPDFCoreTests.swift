@@ -118,6 +118,37 @@ final class ShotPDFCoreTests: XCTestCase {
         XCTAssertEqual(single.pageCount, 1)
     }
 
+    func testEachScreenshotGetsABookmark() throws {
+        var options = ComposeOptions()
+        options.recognizeText = false
+        options.title = "Deck"
+        let sources = [
+            try source("KKR cover.png", textImage(["one"], width: 800, height: 500)),
+            try source("Scrolling capture", textImage(["two"], width: 1000, height: 5000)),
+            try source("Vista funds.png", textImage(["three"], width: 800, height: 500)),
+        ]
+        let url = folder.appendingPathComponent("bookmarks.pdf")
+        let result = try PDFComposer.compose(sources, to: url, options: options)
+        XCTAssertGreaterThan(result.pageCount, 3)
+        let document = try XCTUnwrap(PDFDocument(url: url))
+        let raw = String(describing: CGPDFDocument(url as CFURL)?.outline)
+        let root = try XCTUnwrap(document.outlineRoot, "no outline in the PDF: \(raw)")
+        XCTAssertEqual(root.numberOfChildren, 3, "outline: \(raw)")
+        let children = (0..<root.numberOfChildren).compactMap { root.child(at: $0) }
+        XCTAssertEqual(children.map(\.label), ["KKR cover", "Scrolling capture", "Vista funds"])
+        let targets = children.map { child in child.destination?.page.map { document.index(for: $0) } ?? -1 }
+        XCTAssertEqual(targets, [0, 1, result.pageCount - 1], "each bookmark opens its screenshot's first page; outline: \(raw)")
+
+        // One screenshot needs no bookmarks, and they can be turned off.
+        let single = folder.appendingPathComponent("single.pdf")
+        _ = try PDFComposer.compose([sources[0]], to: single, options: options)
+        XCTAssertNil(PDFDocument(url: single)?.outlineRoot)
+        options.bookmarks = false
+        let plain = folder.appendingPathComponent("plain.pdf")
+        _ = try PDFComposer.compose(sources, to: plain, options: options)
+        XCTAssertNil(PDFDocument(url: plain)?.outlineRoot)
+    }
+
     func testTextLayerDrawsNothing() throws {
         let image = textImage(["Invisible layer check", "Second line of text"], width: 1600, height: 1000)
         var withText = ComposeOptions()
