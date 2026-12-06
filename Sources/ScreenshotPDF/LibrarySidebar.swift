@@ -239,10 +239,12 @@ struct EmptyLibraryHint: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Your library is empty")
                 .font(.callout.weight(.semibold))
+            // No fixedSize here: a text that insists on its full height makes
+            // the window's minimum height whatever that text needs at the
+            // narrowest width SwiftUI tries, which is taller than a screen.
             Text("Saved PDFs are filed here, in folders you make: one per sponsor, company or topic. Select a folder, then ⌘S saves into it. Screenshots can be filed too, by dragging them onto a folder.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
                 Button("New Folder…") { library.newFolderParent = library.root }
                     .accessibilityIdentifier("empty-new-folder")
@@ -252,10 +254,13 @@ struct EmptyLibraryHint: View {
             Text("It lives at \(library.root.path), so Finder, Claude Code and Codex see the same files.")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
-                .fixedSize(horizontal: false, vertical: true)
+                .lineLimit(3)
+                .truncationMode(.middle)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .layoutPriority(1)
+        .accessibilityIdentifier("empty-library-hint")
     }
 }
 

@@ -75,10 +75,19 @@ if [ "${CI:-}" = "true" ] || [ "${DRAG_TEST:-}" = "1" ]; then
   previous="$(defaults read "$domain" libraryPath 2>/dev/null || true)"
   defaults write "$domain" libraryPath "$lib"
   swiftc -O scripts/drag-test.swift -o build/drag-test
+  status=0
+  # First, an empty library: the window must fit the screen and say how to start.
+  mkdir -p "$out/empty-library"
+  defaults write "$domain" libraryPath "$PWD/$out/empty-library"
+  open -a "$PWD/$app"
+  sleep 6
+  build/drag-test --fits x "$PWD/$out" || status=$?
+  pkill -x ScreenshotPDF || true
+  sleep 2
+  defaults write "$domain" libraryPath "$lib"
   open -a "$PWD/$app" "$out/01-company.png" "$out/02-scrolling.png"
   sleep 6
-  status=0
-  build/drag-test "$lib" "$PWD/$out" "$PWD/$out" || status=$?
+  build/drag-test "$lib" "$PWD/$out" "$PWD/$out" || status=1
   echo "What the app decided (unified log):"
   log show --last 5m --style compact \
     --predicate 'subsystem == "io.github.happydad14.screenshot-pdf"' 2>/dev/null | tail -60 || true

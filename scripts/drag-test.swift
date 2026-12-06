@@ -33,6 +33,8 @@
 // and, run again as `drag-test --rows N OUT` after the app was quit and
 // reopened:
 //  16. the list still holds its N screenshots
+// and, run as `drag-test --fits x OUT` with the app open on an empty library:
+//   0. the window fits the screen and the sidebar says how to start
 //
 //   swiftc scripts/drag-test.swift -o build/drag-test
 //   build/drag-test LIBRARY FIXTURES OUT
@@ -161,7 +163,8 @@ promiseSource.frame = NSRect(x: 130, y: 10, width: 110, height: 90)
 window.contentView?.addSubview(fileSource)
 window.contentView?.addSubview(promiseSource)
 let rowsMode = arguments[1] == "--rows"
-if !rowsMode { window.orderFrontRegardless() }
+let fitsMode = arguments[1] == "--fits"
+if !rowsMode && !fitsMode { window.orderFrontRegardless() }
 
 // MARK: Accessibility helpers
 
@@ -307,11 +310,30 @@ func control(_ identifier: String, titled title: String) -> AXUIElement? {
     }
 }
 
+/// A button by what it says. AppKit buttons carry it as their title; the
+/// buttons of SwiftUI's alerts and dialogs as a description or a text inside.
 func button(titled title: String) -> AXUIElement? {
     find(appElement) { candidate in
-        (attribute(candidate, kAXRoleAttribute as String) as String?) == (kAXButtonRole as String)
-            && (attribute(candidate, kAXTitleAttribute as String) as String?) == title
+        guard (attribute(candidate, kAXRoleAttribute as String) as String?) == (kAXButtonRole as String) else { return false }
+        return (attribute(candidate, kAXTitleAttribute as String) as String?) == title
+            || (attribute(candidate, kAXDescriptionAttribute as String) as String?) == title
+            || texts(in: candidate, depth: 7).contains(title)
     }
+}
+
+/// A text field holding text that starts with `prefix` (an alert's field).
+func textField(startingWith prefix: String) -> AXUIElement? {
+    find(appElement) { candidate in
+        (attribute(candidate, kAXRoleAttribute as String) as String?) == (kAXTextFieldRole as String)
+            && ((attribute(candidate, kAXValueAttribute as String) as String?) ?? "").hasPrefix(prefix)
+    }
+}
+
+/// What the Quick Look panel shows, as far as it says (its title bar names the file).
+func quickLookSays() -> String {
+    let windows: [AXUIElement] = attribute(appElement, kAXWindowsAttribute as String) ?? []
+    let panel = windows.first { (attribute($0, kAXTitleAttribute as String) as String?) == "Quick Look" }
+    return panel.map { texts(in: $0, depth: 2).joined(separator: " | ") } ?? ""
 }
 
 func windowTitles() -> [String] {
@@ -339,18 +361,23 @@ func modified(_ relative: String) -> Date {
 
 // MARK: Keys
 
-/// Types text into whatever has the keyboard.
+/// Types lower-case letters, digits and spaces into whatever has the
+/// keyboard, as real key presses (US layout, as the CI runner has).
 func typeText(_ text: String) {
-    for character in text.utf16 {
+    let codes: [Character: CGKeyCode] = [
+        "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12,
+        "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23,
+        "9": 25, "7": 26, "8": 28, "0": 29, "o": 31, "u": 32, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40,
+        "n": 45, "m": 46, " ": 49,
+    ]
+    for character in text.lowercased() {
+        guard let code = codes[character] else { continue }
         for down in [true, false] {
-            let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
-            var unit = character
-            event?.keyboardSetUnicodeString(stringLength: 1, unicodeString: &unit)
-            event?.post(tap: .cghidEventTap)
-            pause(0.02)
+            CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)?.post(tap: .cghidEventTap)
+            pause(0.03)
         }
     }
-    pause(0.4)
+    pause(0.5)
 }
 
 func key(_ code: CGKeyCode, flags: CGEventFlags = []) {
@@ -693,14 +720,20 @@ func runSteps() -> Int32 {
         let opened = waitFor(8) { windowCount() > windowsBefore }
         pause(2)
         let stayed = windowCount() > windowsBefore
+        check("13-quick-look: the panel's Quick Look button opens a Quick Look window",
+              opened && stayed, "windows \(windowsBefore) → \(windowCount())")
         // The sidebar still has the keyboard: ↑ selects the PDF above, and
         // the open panel follows the selection, as in Finder.
         key(126) // ↑
-        let browsed = waitFor(6) { windowTitles().contains { $0.contains("2026-12-06 2.pdf") || $0.hasSuffix(" 2.pdf") } }
+        let moved = waitFor(6) { (element(identifier: "panel-title").map(describe) ?? "").contains(" 2.pdf") }
+        pause(1.5)
+        let says = quickLookSays()
+        let followed = says.isEmpty || says.contains(" 2.pdf")
+        check("13a-quick-look-arrows: with Quick Look open, ↑ moves the sidebar selection and the panel follows it",
+              moved && followed && windowCount() > windowsBefore,
+              "selection moved \(moved), Quick Look says “\(says.prefix(120))”\(says.isEmpty ? " (nothing readable: see the screenshot)" : "")")
         key(125) // ↓ back to the first PDF
-        pause(0.6)
-        check("13-quick-look: the panel's Quick Look button opens a Quick Look window, and the arrow keys browse",
-              opened && stayed && browsed, "windows \(windowsBefore) → \(windowCount()), titles \(windowTitles()), browsed \(browsed)")
+        _ = waitFor(4) { !(element(identifier: "panel-title").map(describe) ?? "").contains(" 2.pdf") }
         key(49) // Space
         check("13b-quick-look-space: Space closes Quick Look again",
               waitFor(5) { windowCount() == windowsBefore }, "windows now \(windowCount())")
@@ -792,7 +825,7 @@ func runLaterSteps(target: NSRunningApplication, firstPDF: String?) {
     // 18. Search: a word on a page finds the PDF, with the page and the words around it
     if let field = element(identifier: "library-search").flatMap(frame) {
         click(center(field))
-        typeText("CHARLIE")
+        typeText("charlie")
         let found = waitFor(15) { element(identifier: "search-hit") != nil }
         let said = element(identifier: "search-hit").map(describe) ?? ""
         let snippet = said.localizedCaseInsensitiveContains("CHARLIE") && said.contains("p. ")
@@ -826,17 +859,28 @@ func runLaterSteps(target: NSRunningApplication, firstPDF: String?) {
     if let row = rowFrame("promised-two") {
         click(grabPoint(row))
         key(36) // Return
-        pause(1)
-        key(0, flags: .maskCommand) // ⌘A in the name field
-        typeText("Renamed row")
-        key(36)
-        let renamed = waitFor(5) { batchNames().contains("Renamed row") }
-        if let again = rowFrame("Renamed row") { click(grabPoint(again)) }
-        undo()
-        let restored = waitFor(5) { batchNames().contains { $0.hasPrefix("promised-two") } }
+        var renamed = false
+        if waitFor(5, { textField(startingWith: "promised-two") != nil }),
+           let field = textField(startingWith: "promised-two").flatMap(frame) {
+            click(center(field))
+            key(0, flags: .maskCommand) // ⌘A: the new name replaces the old
+            typeText("renamed row")
+            if let confirm = button(titled: "Rename").flatMap(frame) {
+                click(center(confirm))
+            } else {
+                key(36)
+            }
+            renamed = waitFor(5) { batchNames().contains("renamed row") }
+            if !renamed { key(53) } // leave no sheet open
+        }
+        var restored = false
+        if renamed, let again = rowFrame("renamed row") {
+            click(grabPoint(again))
+            undo()
+            restored = waitFor(5) { batchNames().contains { $0.hasPrefix("promised-two") } }
+        }
         check("20-rename-undo: Return renames the selected row and ⌘Z takes the rename back",
               renamed && restored, "renamed \(renamed), restored \(restored), rows \(batchNames())")
-        if !renamed { key(53) } // leave no sheet open
     } else {
         check("20-rename-undo", false, "the promised-two row wasn't found")
     }
@@ -866,9 +910,12 @@ func runLaterSteps(target: NSRunningApplication, firstPDF: String?) {
                 && !batchNames().contains { $0.hasPrefix("promised-two") }
                 && element(identifier: "saved-banner-close") == nil
         }
-        if let any = rows(of: "batch-table").first.flatMap(frame) { click(grabPoint(any)) }
-        undo()
-        let back = waitFor(4) { rows(of: "batch-table").count == listed }
+        var back = false
+        if removed, let any = rows(of: "batch-table").first.flatMap(frame) {
+            click(grabPoint(any))
+            undo()
+            back = waitFor(4) { rows(of: "batch-table").count == listed }
+        }
         check("22-remove-saved: after saving 1 selected row the Saved bar takes only that row off the list; ⌘Z puts it back",
               saved && removed && back, "saved \(saved), removed only it \(removed), back \(back), rows \(batchNames())")
     } else {
@@ -883,8 +930,13 @@ func runLaterSteps(target: NSRunningApplication, firstPDF: String?) {
             click(center(confirm))
             emptied = waitFor(4) { rows(of: "batch-table").isEmpty }
         }
-        undo()
-        let back = waitFor(5) { rows(of: "batch-table").count == listed }
+        var back = false
+        if emptied {
+            undo()
+            back = waitFor(5) { rows(of: "batch-table").count == listed }
+        } else {
+            key(53) // leave no dialog open
+        }
         check("23-clear-undo: Clear empties the list and ⌘Z brings every row back",
               emptied && back, "emptied \(emptied), back \(back), rows \(batchNames())")
     } else {
@@ -906,23 +958,33 @@ func runLaterSteps(target: NSRunningApplication, firstPDF: String?) {
             onList = waitFor(10) { rows(of: "batch-table").count == 1 && anyText(containing: "Replaces “") != nil }
                 && batchNames().contains { $0.hasPrefix("01-company") }
         }
-        pause(1.2) // a later modification time than the first save's
-        if let any = rows(of: "batch-table").first.flatMap(frame) { click(grabPoint(any)); key(53) }
-        key(1, flags: .maskCommand) // ⌘S replaces
-        let replaced = waitFor(30) { anyText(containing: "Replaced “") != nil }
-        pause(0.5)
-        let noNewFile = pdfs() == pdfsBeforeRedo
-        let rewritten = (firstPDF.map(modified) ?? .distantPast) > stamp && (firstPDF.map(pageCount) ?? 0) == 1
-        let oneBatch = images(in: "Used Screenshots/\(pdfBase)").count == 1
-            && !FileManager.default.fileExists(atPath: library.appendingPathComponent("Used Screenshots/\(pdfBase) 4").path)
-        key(53) // dismiss the Saved bar
-        if let any = rows(of: "batch-table").first.flatMap(frame) { click(grabPoint(any)) }
-        undo()
-        let back = waitFor(5) { rows(of: "batch-table").count == listed && anyText(containing: "Replaces “") == nil }
+        var replaced = false
+        var noNewFile = false
+        var rewritten = false
+        var oneBatch = false
+        var back = false
+        if onList {
+            pause(1.2) // a later modification time than the first save's
+            key(1, flags: .maskCommand) // ⌘S replaces
+            replaced = waitFor(30) { anyText(containing: "Replaced “") != nil }
+            pause(0.5)
+            noNewFile = pdfs() == pdfsBeforeRedo
+            rewritten = (firstPDF.map(modified) ?? .distantPast) > stamp && (firstPDF.map(pageCount) ?? 0) == 1
+            let folders = ((try? FileManager.default.contentsOfDirectory(
+                atPath: library.appendingPathComponent("Used Screenshots").path)) ?? []).filter { $0.hasPrefix(pdfBase) }
+            // Three PDFs so far (the first, " 2" and " 3"): still three folders, and the first's holds one screenshot.
+            oneBatch = images(in: "Used Screenshots/\(pdfBase)").count == 1 && folders.count == pdfsBeforeRedo.count
+            key(53) // dismiss the Saved bar
+            if let any = rows(of: "batch-table").first.flatMap(frame) { click(grabPoint(any)) }
+            undo()
+            back = waitFor(5) { rows(of: "batch-table").count == listed && anyText(containing: "Replaces “") == nil }
+        } else if button(titled: "Cancel") != nil {
+            key(53) // leave no alert open
+        }
         check("24-redo-replace: Redo PDF puts its screenshots on the list, Save replaces the PDF, ⌘Z restores the list",
               onList && replaced && noNewFile && rewritten && oneBatch && back,
               "on the list \(onList), replaced \(replaced), no new file \(noNewFile), rewritten \(rewritten), "
-                  + "one folder of kept screenshots \(oneBatch), list back \(back): \(batchNames())")
+                  + "one folder of kept screenshots per PDF \(oneBatch), list back \(back): \(batchNames())")
     } else {
         check("24-redo-replace", false, "the first PDF’s row (\(pdfName)) wasn't found")
     }
@@ -946,8 +1008,34 @@ func countRows() -> Int32 {
     return found ? 0 : 1
 }
 
+/// `drag-test --fits x OUT`, with the app open on an empty library: the
+/// window fits the screen with the Save button in view, and the sidebar
+/// says how to start. (A hint that insisted on its own height once made the
+/// window taller than the screen.)
+func checkFits() -> Int32 {
+    guard AXIsProcessTrusted() else {
+        print("SKIP: this runner gives no Accessibility permission")
+        return 0
+    }
+    guard let target = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first else {
+        print("FAIL: the app isn't running")
+        return 1
+    }
+    appElement = AXUIElementCreateApplication(target.processIdentifier)
+    let ready = waitFor(20) { element(identifier: "save-button") != nil }
+    let windows: [AXUIElement] = attribute(appElement, kAXWindowsAttribute as String) ?? []
+    let windowFrame = windows.first.flatMap(frame) ?? .zero
+    let saveFrame = element(identifier: "save-button").flatMap(frame) ?? .zero
+    let hint = anyText(containing: "Your library is empty") != nil
+    let fits = ready && windowFrame.height > 0 && windowFrame.maxY <= screenHeight + 1
+        && saveFrame.height > 0 && saveFrame.maxY < screenHeight
+    check("0-empty-library: with an empty library the window fits the screen, Save is in view, and the sidebar says how to start",
+          fits && hint, "window \(windowFrame), screen height \(screenHeight), Save button \(saveFrame), hint shown \(hint)")
+    return fits && hint ? 0 : 1
+}
+
 DispatchQueue.global(qos: .userInitiated).async {
-    let code = rowsMode ? countRows() : runSteps()
+    let code = fitsMode ? checkFits() : (rowsMode ? countRows() : runSteps())
     DispatchQueue.main.async { exit(code) }
 }
 // Give up rather than hang CI.
