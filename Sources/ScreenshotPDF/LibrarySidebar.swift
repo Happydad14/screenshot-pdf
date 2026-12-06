@@ -119,6 +119,13 @@ struct SettingsView: View {
                     }
                 }
             }
+            Section("Used screenshots") {
+                Toggle("Keep each PDF’s screenshots in “Used Screenshots”", isOn: $library.keepUsed)
+                Text("When a PDF is saved, the screenshots that went into it are stored in the library’s Used Screenshots folder, one folder per PDF, in page order, with a record of the PDF they made. Screenshots filed in the library move there; copied or pasted ones are written there; files elsewhere on the Mac are left where they are.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Section("File names") {
                 Toggle("Start with the folder’s name", isOn: $library.prefixFolderName)
                 Toggle("End with the date", isOn: $library.addDate)

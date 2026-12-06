@@ -8,7 +8,7 @@ import SwiftUI
 /// `LibraryStore.actions(for:)`, so they always offer the same things.
 struct LibraryAction: Identifiable {
     enum Kind: String {
-        case addToList, open, quickLook, copyPDF, openText, reveal, rename, move, trash
+        case addToList, open, quickLook, copyPDF, openText, showUsed, showPDF, reveal, rename, move, trash
         case newFolder, chooseRoot
     }
 
@@ -57,18 +57,38 @@ extension LibraryStore {
             return list
         }
 
+        let inStorage = isInUsedStorage(url)
+        let batch = inStorage ? usedBatch(containing: node) : nil
+        let showPDF = batch.map { batch in
+            LibraryAction(kind: .showPDF, title: "Show Its PDF", short: "Show PDF",
+                          help: "Select the PDF these screenshots made, wherever it is in the library now") { library.showPDF(of: batch) }
+        }
+
         switch node.kind {
         case .folder:
+            if isUsedStorage(url) {
+                // The storage itself: look, or empty it.
+                list.append(LibraryAction(kind: .reveal, title: "Show in Finder") { library.reveal(url) })
+                list.append(LibraryAction(kind: .trash, title: "Move to Trash",
+                                          help: "Move every kept screenshot to the Trash (recoverable). The PDFs stay.",
+                                          separatorBefore: true) { library.trash([url]) })
+                return list
+            }
             let hasShots = !ImageLoading.imageFiles(inFolder: url).isEmpty
             if hasShots {
                 list.append(LibraryAction(kind: .addToList, title: "Add Its Screenshots to the List", short: "Add to List",
                                           help: "Add this folder's screenshots to the list, in name order") { library.addToBatch([url]) })
             }
-            list.append(LibraryAction(kind: .newFolder, title: "New Folder Inside…", short: "New Folder…",
-                                      separatorBefore: hasShots) { library.newFolderParent = url })
-            list.append(LibraryAction(kind: .rename, title: "Rename…") { library.renameTarget = node })
+            if let showPDF { list.append(showPDF) }
+            if !inStorage {
+                list.append(LibraryAction(kind: .newFolder, title: "New Folder Inside…", short: "New Folder…",
+                                          separatorBefore: hasShots) { library.newFolderParent = url })
+            }
+            list.append(LibraryAction(kind: .rename, title: "Rename…", separatorBefore: inStorage) { library.renameTarget = node })
             list.append(LibraryAction(kind: .reveal, title: "Show in Finder") { library.reveal(url) })
-            list.append(LibraryAction(kind: .move, title: "Move to…", help: "Move into another folder of the library") { library.chooseFolderAndMove([url]) })
+            if !inStorage {
+                list.append(LibraryAction(kind: .move, title: "Move to…", help: "Move into another folder of the library") { library.chooseFolderAndMove([url]) })
+            }
             list.append(LibraryAction(kind: .trash, title: "Move to Trash", help: "Recoverable from the Trash (⌘⌫)",
                                       separatorBefore: true) { library.trash([url]) })
         case .pdf:
@@ -78,6 +98,10 @@ extension LibraryStore {
             if node.hasText {
                 list.append(LibraryAction(kind: .openText, title: "Open Text File", short: "Open Text",
                                           help: "Open the .md file of the recognised text") { library.open(Library.sidecar(of: url)) })
+            }
+            if let used = usedBatch(for: node) {
+                list.append(LibraryAction(kind: .showUsed, title: "Show Its Screenshots", short: "Screenshots",
+                                          help: "Select the original screenshots this PDF was made from, kept in Used Screenshots") { library.showUsed(used) })
             }
             list.append(LibraryAction(kind: .reveal, title: "Show in Finder") { library.reveal(url) })
             list.append(LibraryAction(kind: .rename, title: "Rename…", help: "Renames the PDF and its text file",
@@ -89,6 +113,7 @@ extension LibraryStore {
                                       help: "Add this screenshot to the list on the right") { library.addToBatch([url]) })
             list.append(LibraryAction(kind: .open, title: "Open", help: "Open in Preview (Return or ⌘↓)") { library.open(url) })
             list.append(LibraryAction(kind: .quickLook, title: "Quick Look", help: "A quick look (Space)") { QuickLook.shared.toggle([url]) })
+            if let showPDF { list.append(showPDF) }
             list.append(LibraryAction(kind: .reveal, title: "Show in Finder") { library.reveal(url) })
             list.append(LibraryAction(kind: .rename, title: "Rename…", separatorBefore: true) { library.renameTarget = node })
             list.append(LibraryAction(kind: .move, title: "Move to…", help: "Move into another folder of the library") { library.chooseFolderAndMove([url]) })
@@ -111,7 +136,7 @@ extension LibraryStore {
         guard panel.runModal() == .OK, let folder = panel.url else { return }
         let target = folder.standardizedFileURL.path
         guard target == root.standardizedFileURL.path || Library.contains(folder, root: root) else {
-            ShotStore.shared.flash("Choose a folder inside the library (\(root.lastPathComponent))", seconds: 6)
+            ShotStore.shared.flash("Choose a folder inside the library (\(root.lastPathComponent))", seconds: 8, warning: true)
             return
         }
         let moving = urls.filter { $0.deletingLastPathComponent().standardizedFileURL.path != target }
@@ -175,6 +200,10 @@ struct SelectionPanel: View {
     @ViewBuilder private func icon(for nodes: [LibraryNode]) -> some View {
         if nodes.count == 1, nodes[0].kind == .pdf {
             Image(nsImage: PDFIcon.image(side: 30))
+        } else if nodes.count == 1, library.isInUsedStorage(nodes[0].url), nodes[0].isFolder {
+            Image(systemName: "archivebox")
+                .font(.system(size: 22, weight: .light))
+                .foregroundStyle(.secondary)
         } else {
             Image(systemName: nodes.count > 1 ? "square.stack" : (nodes[0].isFolder ? "folder" : "photo"))
                 .font(.system(size: 22, weight: .light))
@@ -199,6 +228,14 @@ struct SelectionPanel: View {
         }
         if node.isFolder {
             let count = node.children?.count ?? 0
+            if library.isUsedStorage(node.url) {
+                return "The original screenshots of \(count) PDF\(count == 1 ? "" : "s"), one folder each, kept for checking a PDF against them"
+            }
+            if let batch = library.usedBatch(containing: node) {
+                let shots = batch.record.shots.count
+                return "Used for “\(batch.record.pdfName)” · saved \(Self.savedFormatter.string(from: batch.record.savedAt))"
+                    + " · \(shots) screenshot\(shots == 1 ? "" : "s"), in page order"
+            }
             return "Folder · \(count) item\(count == 1 ? "" : "s") · ⌘S saves here"
         }
         let details = library.details(for: node)
@@ -209,14 +246,32 @@ struct SelectionPanel: View {
             if let pages = details.pageCount { parts.append("\(pages) page\(pages == 1 ? "" : "s")") }
             parts.append(size)
             parts.append(node.hasText ? "has a text file (.md)" : "no text file")
+            if let batch = library.usedBatch(for: node) {
+                let shots = batch.record.shots.count
+                parts.append("\(shots) screenshot\(shots == 1 ? "" : "s") kept")
+            }
             return parts.joined(separator: " · ")
         default:
             var parts = ["Screenshot"]
+            if let batch = library.usedBatch(containing: node),
+               let shot = batch.record.shots.first(where: { $0.file == node.url.lastPathComponent }), shot.firstPage > 0 {
+                let pages = shot.firstPage == shot.lastPage ? "page \(shot.firstPage)" : "pages \(shot.firstPage)–\(shot.lastPage)"
+                parts = ["Used for \(pages) of “\(batch.record.pdfName)”"]
+            }
             if let width = details.pixelWidth, let height = details.pixelHeight { parts.append("\(width) × \(height) px") }
             parts.append(size)
             return parts.joined(separator: " · ")
         }
     }
+}
+
+extension SelectionPanel {
+    static let savedFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        return formatter
+    }()
 }
 
 /// The app's PDF icon: a red page marked "PDF", so a PDF never looks like a
@@ -269,23 +324,47 @@ enum PDFIcon {
     }
 }
 
-/// Quick Look (Space), as in Finder.
+/// Quick Look (Space), as in Finder: the panel floats over the window while
+/// the sidebar keeps the keyboard, so Space closes it again and the arrow
+/// keys step through the files.
 final class QuickLook: NSObject, QLPreviewPanelDataSource {
     static let shared = QuickLook()
     private var urls: [URL] = []
 
+    @MainActor
+    var isVisible: Bool {
+        QLPreviewPanel.sharedPreviewPanelExists() && QLPreviewPanel.shared().isVisible
+    }
+
     /// Shows the files, or closes the panel when it is already up.
     @MainActor
     func toggle(_ urls: [URL]) {
-        guard !urls.isEmpty, let panel = QLPreviewPanel.shared() else { return }
-        if panel.isVisible {
-            panel.orderOut(nil)
+        if isVisible {
+            close()
             return
         }
+        guard !urls.isEmpty, let panel = QLPreviewPanel.shared() else { return }
+        let window = NSApp.keyWindow
         self.urls = urls
         panel.makeKeyAndOrderFront(nil)
         panel.dataSource = self
         panel.reloadData()
+        // Hand the keyboard back to the window the files were chosen in.
+        if let window, window !== panel { window.makeKey() }
+    }
+
+    /// The selection changed while the panel is up: show the new files.
+    @MainActor
+    func follow(_ urls: [URL]) {
+        guard isVisible, !urls.isEmpty, urls != self.urls, let panel = QLPreviewPanel.shared() else { return }
+        self.urls = urls
+        panel.dataSource = self
+        panel.reloadData()
+    }
+
+    @MainActor
+    func close() {
+        if QLPreviewPanel.sharedPreviewPanelExists() { QLPreviewPanel.shared().orderOut(nil) }
     }
 
     func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int {
@@ -293,6 +372,7 @@ final class QuickLook: NSObject, QLPreviewPanelDataSource {
     }
 
     func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> QLPreviewItem! {
-        urls[index] as NSURL
+        guard index >= 0, index < urls.count else { return nil }
+        return urls[index] as NSURL
     }
 }

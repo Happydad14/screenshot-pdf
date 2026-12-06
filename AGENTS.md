@@ -17,10 +17,13 @@ install, and `HANDOFF.md` for the latest state.
   prepare, then pages written in order, invisible text layer, Markdown),
   `Library` (the folder tree: scan, create, rename, move, copy in, trash;
   a PDF's `.md` always travels with it; never overwrites),
-  `NameSuggester` (largest real-word OCR line → name) and `BatchSelection`
-  (which rows a save takes: the selected ones, or all).
+  `NameSuggester` (largest real-word OCR line → name), `BatchSelection`
+  (which rows a save takes: the selected ones, or all), `UsedShots` (the
+  "Used Screenshots" storage: one folder per PDF with its original
+  screenshots and `used.json`, the record of the PDF they made) and
+  `SessionStore` (the list between launches).
 - `Sources/ScreenshotPDF/`: the app. `ShotStore` (the batch, ⌘V key monitor,
-  Collect clipboard polling, naming, save), `ShotTable` (the list, an
+  Collect clipboard polling, naming, save, undo, the saved session), `ShotTable` (the list, an
   NSTableView), `LibraryStore` + `LibraryOutline` (the sidebar tree, an
   NSOutlineView) + `LibraryActions` (the one list of actions behind both the
   right-click menu and the action panel under the tree; the red PDF icon;
@@ -32,8 +35,11 @@ install, and `HANDOFF.md` for the latest state.
   `build/Screenshot PDF.app` and stamps the commit into Info.plist (shown in
   the window footer).
 - `scripts/drag-test.swift`: real-pointer drag-and-drop checks, then clicks
-  and keys (save the selection, dismiss the Saved bar, double-click a PDF),
-  run by `smoke-test.sh` in CI.
+  and keys (save the selection, dismiss the Saved bar, double-click a PDF,
+  Quick Look, used screenshots, undo, the list after a relaunch), run by
+  `smoke-test.sh` in CI. **Read the screenshots it uploads** (`build/smoke/
+  drag-*.png` in the run's artifact) before merging a change to the window:
+  the checks say a control exists, the pictures say whether it is usable.
 
 ## Rules
 
@@ -56,6 +62,14 @@ install, and `HANDOFF.md` for the latest state.
   there.
 - **Never schedule recurring check-ins or PR-watch wake-ups.** One check of the
   CI run, then stop.
+- **A behaviour Bryan can see gets a step in `scripts/drag-test.swift`.** The
+  first builds shipped controls nobody had clicked; the test is what stands
+  in for that. Walk the whole flow (add → select → save → find it → start
+  again) when a change touches any part of it.
+- **Nothing on the list may be lost silently.** A copied screenshot exists
+  nowhere else: list changes go through `ShotStore.undoable`, the list is
+  written to the session folder as it changes, and saved screenshots go to
+  `Used Screenshots`.
 - End every commit message with the model trailer:
   `Co-Authored-By: <agent/model name> <noreply@anthropic.com>` (Codex: its own).
 

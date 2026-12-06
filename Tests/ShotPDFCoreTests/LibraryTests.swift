@@ -306,6 +306,151 @@ final class LibraryTests: XCTestCase {
                        FileDetails(byteCount: 0))
     }
 
+    // MARK: Used screenshots
+
+    func testUsedShotsAreStoredInPageOrderWithARecordOfTheirPDF() throws {
+        let png = try XCTUnwrap(ImageLoading.encode(smallImage(), as: .png))
+        let kkr = try Library.createFolder(named: "KKR", in: root)
+        let filed = kkr.appendingPathComponent("Filed shot.png")
+        try png.write(to: filed)
+        let pdf = kkr.appendingPathComponent("KKR - Deck 2026-12-06.pdf")
+        var options = ComposeOptions()
+        options.recognizeText = false
+        let result = try PDFComposer.compose([SourceImage(name: "Pasted 10.15.32", data: png),
+                                              SourceImage(name: "Filed shot.png", data: png)],
+                                             to: pdf, options: options)
+        let ranges = UsedShots.pageRanges(sourceCount: 2, pages: result.pages)
+        XCTAssertEqual(ranges, [1...1, 2...2])
+
+        let saved = Date(timeIntervalSince1970: 1_800_000_000)
+        let batch = try UsedShots.store(
+            [UsedSource(name: "Pasted 10.15.32", data: png, digest: "aaa"),
+             UsedSource(name: "Filed shot.png", data: png, digest: "bbb", libraryFile: filed)],
+            pages: ranges, for: pdf, pageCount: result.pageCount, library: root, date: saved)
+
+        XCTAssertEqual(batch.folder.lastPathComponent, "KKR - Deck 2026-12-06")
+        XCTAssertTrue(exists("Used Screenshots/KKR - Deck 2026-12-06/01 Pasted 10.15.32.png"))
+        XCTAssertTrue(exists("Used Screenshots/KKR - Deck 2026-12-06/02 Filed shot.png"))
+        XCTAssertFalse(exists("KKR/Filed shot.png"), "a screenshot filed in the library is moved, not copied")
+        XCTAssertTrue(exists("Used Screenshots/KKR - Deck 2026-12-06/used.json"))
+        XCTAssertTrue(exists("Used Screenshots/KKR - Deck 2026-12-06/About these screenshots.md"))
+
+        let record = try XCTUnwrap(UsedShots.record(in: batch.folder))
+        XCTAssertEqual(record, batch.record)
+        XCTAssertEqual(record.pdfName, "KKR - Deck 2026-12-06.pdf")
+        XCTAssertEqual(record.pdfPath, "KKR/KKR - Deck 2026-12-06.pdf")
+        XCTAssertEqual(record.savedAt, saved)
+        XCTAssertEqual(record.pageCount, 2)
+        XCTAssertEqual(record.shots.map(\.file), ["01 Pasted 10.15.32.png", "02 Filed shot.png"])
+        XCTAssertEqual(record.shots.map(\.firstPage), [1, 2])
+        XCTAssertEqual(record.shots[1].movedFrom, "KKR/Filed shot.png")
+        XCTAssertNil(record.shots[0].movedFrom)
+        XCTAssertTrue(UsedShots.about(record).contains("| 2 | 02 Filed shot.png | Filed shot.png |"))
+        let json = try String(contentsOf: batch.folder.appendingPathComponent("used.json"), encoding: .utf8)
+        XCTAssertTrue(json.contains("\"KKR/KKR - Deck 2026-12-06.pdf\""), "paths are written plainly: \(json)")
+
+        // A second PDF of the same name gets its own folder.
+        let again = try UsedShots.store([UsedSource(name: "x", data: png, digest: "ccc")], pages: [1...1],
+                                        for: pdf, pageCount: 1, library: root)
+        XCTAssertEqual(again.folder.lastPathComponent, "KKR - Deck 2026-12-06 2")
+    }
+
+    func testUsedShotsFindTheirPDFAfterARenameOrAMove() throws {
+        let png = try XCTUnwrap(ImageLoading.encode(smallImage(), as: .png))
+        let kkr = try Library.createFolder(named: "KKR", in: root)
+        let vista = try Library.createFolder(named: "Vista", in: root)
+        var options = ComposeOptions()
+        options.recognizeText = false
+        let pdf = kkr.appendingPathComponent("Deck.pdf")
+        _ = try PDFComposer.compose([SourceImage(name: "one", data: png)], to: pdf, options: options)
+        let batch = try UsedShots.store([UsedSource(name: "one", data: png, digest: "aaa")], pages: [1...1],
+                                        for: pdf, pageCount: 1, library: root)
+        let batches = UsedShots.batches(in: root)
+        XCTAssertEqual(batches.map(\.record), [batch.record])
+        XCTAssertEqual(batches.first?.folder.lastPathComponent, "Deck")
+        XCTAssertEqual(UsedShots.batch(for: pdf, among: batches, library: root)?.record, batch.record)
+        XCTAssertEqual(UsedShots.pdf(for: batch.record, library: root)?.standardizedFileURL.path,
+                       pdf.standardizedFileURL.path)
+
+        let renamed = try Library.rename(pdf, to: "Final deck")
+        let moved = try Library.move(renamed, into: vista)
+        XCTAssertEqual(UsedShots.batch(for: moved, among: batches, library: root)?.record, batch.record,
+                       "found by its contents")
+        XCTAssertEqual(UsedShots.pdf(for: batch.record, library: root)?.standardizedFileURL.path,
+                       moved.standardizedFileURL.path)
+
+        // Another PDF is no one's.
+        let other = kkr.appendingPathComponent("Other.pdf")
+        _ = try PDFComposer.compose([SourceImage(name: "one", data: png), SourceImage(name: "two", data: png)],
+                                    to: other, options: options)
+        XCTAssertNil(UsedShots.batch(for: other, among: batches, library: root))
+
+        // A PDF edited where it was saved is still found by its place.
+        let second = kkr.appendingPathComponent("Edited.pdf")
+        _ = try PDFComposer.compose([SourceImage(name: "one", data: png)], to: second, options: options)
+        let secondBatch = try UsedShots.store([UsedSource(name: "one", data: png, digest: "aaa")], pages: [1...1],
+                                              for: second, pageCount: 1, library: root)
+        try Data("%PDF-1.4 edited".utf8).write(to: second)
+        XCTAssertEqual(UsedShots.batch(for: second, among: UsedShots.batches(in: root), library: root)?.record,
+                       secondBatch.record)
+        XCTAssertEqual(UsedShots.pdf(for: secondBatch.record, library: root)?.lastPathComponent, "Edited.pdf")
+
+        try FileManager.default.removeItem(at: moved)
+        XCTAssertNil(UsedShots.pdf(for: batch.record, library: root), "a deleted PDF is reported as gone")
+
+        XCTAssertEqual(UsedShots.batch(containing: batch.folder.appendingPathComponent("01 one.png"), among: batches)?.record,
+                       batch.record)
+        XCTAssertTrue(UsedShots.isInside(batch.folder, library: root))
+        XCTAssertTrue(UsedShots.isRoot(UsedShots.root(in: root), library: root))
+        XCTAssertFalse(UsedShots.isInside(kkr, library: root))
+    }
+
+    func testUsedStorageIsListedLast() throws {
+        try Library.createFolder(named: "Vista", in: root)
+        try Library.createFolder(named: "Used Screenshots", in: root)
+        try Library.createFolder(named: "Zebra", in: root)
+        try touch("Deck.pdf")
+        XCTAssertEqual(Library.scan(root).map(\.name), ["Vista", "Zebra", "Deck", "Used Screenshots"])
+    }
+
+    func testDisplayNameDropsTheFolderPrefixInsideThatFolder() throws {
+        let kkr = try Library.createFolder(named: "KKR", in: root)
+        func node(_ url: URL, _ kind: LibraryNode.Kind = .pdf) -> LibraryNode {
+            LibraryNode(url: url, kind: kind, hasText: false, modified: Date(), children: kind == .folder ? [] : nil)
+        }
+        XCTAssertEqual(Library.displayName(of: node(kkr.appendingPathComponent("KKR - Portfolio 2026-12-06.pdf")), root: root),
+                       "Portfolio 2026-12-06")
+        XCTAssertEqual(Library.displayName(of: node(kkr.appendingPathComponent("kkr - notes.pdf")), root: root), "notes")
+        XCTAssertEqual(Library.displayName(of: node(kkr.appendingPathComponent("KKR 2026-12-06.pdf")), root: root),
+                       "KKR 2026-12-06")
+        XCTAssertEqual(Library.displayName(of: node(kkr.appendingPathComponent("Vista - Deck.pdf")), root: root),
+                       "Vista - Deck")
+        XCTAssertEqual(Library.displayName(of: node(root.appendingPathComponent("KKR - Portfolio.pdf")), root: root),
+                       "KKR - Portfolio", "the library itself adds no prefix")
+        XCTAssertEqual(Library.displayName(of: node(kkr, .folder), root: root), "KKR")
+    }
+
+    // MARK: The list between launches
+
+    func testSessionKeepsTheListAndDropsWhatLeftIt() throws {
+        let folder = root.appendingPathComponent("Session", isDirectory: true)
+        let one = SessionFile.Entry(digest: "aaa", ext: "png", name: "Copied 10.15.32", savedIn: "Deck.pdf")
+        let two = SessionFile.Entry(digest: "bbb", ext: "jpeg", name: "photo.jpeg", source: "/tmp/photo.jpeg")
+        let bytes = ["aaa.png": Data("first".utf8), "bbb.jpeg": Data("second".utf8)]
+        let session = SessionFile(batchName: "Portfolio", entries: [one, two])
+        try SessionStore.write(session, data: { bytes[$0.fileName] }, to: folder)
+        XCTAssertEqual(SessionStore.read(from: folder), session)
+        XCTAssertEqual(SessionStore.data(for: two, in: folder), Data("second".utf8))
+
+        // Images already stored are not written again; ones off the list go.
+        let shorter = SessionFile(batchName: "", entries: [two])
+        try SessionStore.write(shorter, data: { _ in XCTFail("already stored"); return nil }, to: folder)
+        XCTAssertEqual(SessionStore.read(from: folder), shorter)
+        XCTAssertNil(SessionStore.data(for: one, in: folder))
+        XCTAssertNotNil(SessionStore.data(for: two, in: folder))
+        XCTAssertNil(SessionStore.read(from: root.appendingPathComponent("nothing")))
+    }
+
     @discardableResult
     func touch(_ relative: String) throws -> URL {
         let url = root.appendingPathComponent(relative)

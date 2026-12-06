@@ -134,7 +134,12 @@ final class LibraryOutlineController: NSObject, NSOutlineViewDataSource, NSOutli
             reloadPending = true
             return
         }
-        let expanded = Set(allItems().filter { outline.isItemExpanded($0) }.map(\.id))
+        var expanded = Set(allItems().filter { outline.isItemExpanded($0) }.map(\.id))
+        if !restoredExpansion {
+            // First load: the folders that were open when the app last ran.
+            restoredExpansion = true
+            expanded.formUnion(UserDefaults.standard.stringArray(forKey: Self.expansionKey) ?? [])
+        }
         let selected = selectedItems().map(\.id)
         if root.id != library.rootID {
             // A different library folder: start over.
@@ -179,12 +184,35 @@ final class LibraryOutlineController: NSObject, NSOutlineViewDataSource, NSOutli
         select(ids: selected.isEmpty ? [library.selection].compactMap { $0 } : selected)
         applyingSelection = false
         publishSelection()
+        saveExpansion()
+    }
+
+    // MARK: Open folders, remembered between launches
+
+    private static let expansionKey = "expandedFolders"
+    private var restoredExpansion = false
+
+    private func saveExpansion() {
+        guard outline != nil, restoredExpansion else { return }
+        let open = allItems().filter { $0.isFolder && !$0.isRoot && outline.isItemExpanded($0) }.map(\.id)
+        UserDefaults.standard.set(open, forKey: Self.expansionKey)
+    }
+
+    func outlineViewItemDidExpand(_ notification: Notification) {
+        if !applyingSelection { saveExpansion() }
+    }
+
+    func outlineViewItemDidCollapse(_ notification: Notification) {
+        if !applyingSelection { saveExpansion() }
     }
 
     /// Tells the store every selected row, for the action panel.
     private func publishSelection() {
-        let ids = selectedItems().filter { !$0.isRoot }.map(\.id)
+        let chosen = selectedItems().filter { !$0.isRoot }
+        let ids = chosen.map(\.id)
         if library.selectedIDs != ids { library.selectedIDs = ids }
+        // An open Quick Look panel follows the selection, as in Finder.
+        QuickLook.shared.follow(chosen.filter { !$0.isFolder }.map(\.url))
     }
 
     /// In case AppKit never says the drag ended: once the mouse button has
@@ -273,14 +301,14 @@ final class LibraryOutlineController: NSObject, NSOutlineViewDataSource, NSOutli
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
         guard let item = item as? LibraryItem else { return nil }
         let cell = (outlineView.makeView(withIdentifier: LibraryCell.identifier, owner: nil) as? LibraryCell) ?? LibraryCell()
-        cell.show(item, rootPath: library.root.path)
+        cell.show(item, root: library.root)
         return cell
     }
 
     /// The selected row keeps its accent colour when the sidebar isn't
     /// focused, so it is always plain what the action panel is about.
     func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
-        LibraryRowView()
+        SolidSelectionRowView()
     }
 
     func outlineViewSelectionDidChange(_ notification: Notification) {
@@ -505,6 +533,9 @@ final class LibraryOutlineView: NSOutlineView {
             case 49: // Space
                 controller?.quickLookSelection()
                 return
+            case 53 where QuickLook.shared.isVisible: // Esc closes Quick Look
+                QuickLook.shared.close()
+                return
             default:
                 break
             }
@@ -514,8 +545,10 @@ final class LibraryOutlineView: NSOutlineView {
 }
 
 /// A row whose selection is always drawn in the accent colour, not the grey
-/// AppKit uses once the sidebar loses the keyboard.
-final class LibraryRowView: NSTableRowView {
+/// AppKit uses once its list loses the keyboard. Used by the sidebar (the
+/// selection is what the action panel is about) and by the list (the
+/// selection is what Save takes).
+final class SolidSelectionRowView: NSTableRowView {
     override var isEmphasized: Bool {
         get { true }
         set {}
@@ -572,24 +605,32 @@ final class LibraryCell: NSTableCellView {
         icon.image = PDFIcon.image(side: 18, emphasized: backgroundStyle == .emphasized)
     }
 
-    func show(_ item: LibraryItem, rootPath: String) {
+    func show(_ item: LibraryItem, root: URL) {
         isPDF = item.node?.kind == .pdf
+        let storage = UsedShots.isRoot(item.url, library: root)
+        let stored = !storage && UsedShots.isInside(item.url, library: root)
         if isPDF {
             showPDFIcon()
         } else {
             let symbol: String
             switch item.node?.kind {
             case nil: symbol = "books.vertical"
-            case .folder?: symbol = "folder"
+            case .folder?: symbol = storage ? "archivebox" : "folder"
             default: symbol = "photo"
             }
             icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         }
-        label.stringValue = item.isRoot ? "Library" : (item.node?.name ?? item.url.lastPathComponent)
+        // Inside "KKR", "KKR - Portfolio 2026-12-02" reads "Portfolio 2026-12-02".
+        label.stringValue = item.isRoot ? "Library"
+            : (item.node.map { Library.displayName(of: $0, root: root) } ?? item.url.lastPathComponent)
         badge.isHidden = item.node?.hasText != true
         switch item.node?.kind {
         case nil:
-            toolTip = "\(rootPath)\nDrop screenshots or PDFs here or on a folder to file them."
+            toolTip = "\(root.path)\nDrop screenshots or PDFs here or on a folder to file them."
+        case .folder? where storage:
+            toolTip = "The screenshots each PDF was made from, one folder per PDF, kept so a PDF can be checked against them."
+        case .folder? where stored:
+            toolTip = "\(item.url.lastPathComponent): the screenshots that PDF was made from, in page order. Select it to find the PDF or put them back in the list."
         case .folder?:
             toolTip = "Drop screenshots or PDFs here to file them. Select it, then ⌘S saves the PDF here."
         case .pdf?:

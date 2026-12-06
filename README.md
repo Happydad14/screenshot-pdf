@@ -14,8 +14,17 @@ file instead of many images.
   double-click or Space previews one, and exact duplicates are skipped.
 - **Save only some of them:** select rows (⌘-click or ⇧-click for several)
   and the button reads **Save 3 Selected**: the PDF holds just those, in list
-  order. With nothing selected (click the empty space under the list) it
-  saves them all. The list stays as it is either way.
+  order. With nothing selected it saves them all: click **Save All Instead**
+  beside the count, press **Esc** in the list, or click the empty space
+  under it. The list stays as it is either way, and each row that is in a
+  PDF says so (✓ in “name.pdf”).
+- **Nothing gets lost:** **⌘Z** takes back a removed, reordered, renamed or
+  cleared list (a copied screenshot exists nowhere else). The list is still
+  there after you quit and reopen the app.
+- **Used screenshots are kept:** when a PDF is saved, the screenshots that
+  went into it are stored in **Used Screenshots** at the bottom of the
+  library, one folder per PDF, numbered in page order, with a record of the
+  PDF they made. See *Used Screenshots* below.
 - **Name it and file it:** pick a folder in the **Library** sidebar, type a
   name (or let the app suggest one), press **⌘S**. The PDF lands in that
   folder, e.g. `KKR/KKR - Portfolio 2026-12-02.pdf`. Then **drag it** from the
@@ -44,10 +53,18 @@ Claude Code and Codex see exactly what the app shows.
 - **Select, then act:** click (or double-click) a PDF or screenshot and its
   row turns the accent colour; a panel under the tree shows its pages, size
   and whether it has a text file, with buttons for Open (also Return or ⌘↓),
-  Quick Look (Space), Copy PDF, Open Text, Show in Finder, Rename, Move to…
-  and Move to Trash (recoverable; ⌘⌫ too). Right-click offers the same list.
-  PDFs carry a red "PDF" icon; screenshots keep the picture icon.
+  Quick Look (Space; the arrow keys then step through the files, Space or
+  Esc closes it), Copy PDF, Open Text, Screenshots (the originals it was
+  made from), Show in Finder, Rename, Move to… and Move to Trash
+  (recoverable; ⌘⌫ too). Right-click and the **Library** menu offer the same
+  list. PDFs carry a red "PDF" icon; screenshots keep the picture icon.
   Double-clicking a folder opens or closes it.
+- **Names in the sidebar:** inside the folder `KKR`, the PDF
+  `KKR - Portfolio 2026-12-02.pdf` is listed as *Portfolio 2026-12-02*: the
+  folder already says KKR, and the room goes to the part that tells files
+  apart. The panel, tooltips and Finder show the full name.
+- **After a save** the new PDF is selected in the sidebar, with its folder
+  opened, so it is in view and its actions are one click away.
 - **Back into a PDF:** drag screenshots from the library into the list, or
   right-click a screenshot (**Add to the List**) or a folder (**Add Its
   Screenshots to the List**, in name order, which for screenshots is the
@@ -59,10 +76,41 @@ Claude Code and Codex see exactly what the app shows.
   already starts with it, and both parts can be turned off in Settings. The
   name field fills itself from the **largest heading in the first
   screenshot** (read on the Mac); press the wand (⌥⌘L) to re-suggest, or just
-  type. The bottom line always shows the exact file name it will save as.
-- **Screenshots have names too:** right-click a screenshot → Rename. The name
+  type. The bottom line always shows the exact file name it will save as
+  (including the ` 2` it gets when that name is taken).
+- **Screenshots have names too:** select a screenshot and press Return (or
+  right-click → Rename). The name
   labels its page in the PDF's text and in the `.md` file (`## Page 3 — KKR
   portfolio list`), which helps Claude cite pages.
+
+## Used Screenshots: the originals behind each PDF
+
+Once a PDF is saved its screenshots are no longer needed in the list or in
+your folders, but they are the only way to check the PDF against what was
+actually on screen. So each save stores them in the library's
+`Used Screenshots` folder (the archive-box row at the bottom of the sidebar):
+
+- **One folder per PDF**, named after it, holding the screenshots as
+  `01 name.png`, `02 name.png`… in page order (a tall capture that became
+  several pages is still one file).
+- **A record of the PDF they made:** `used.json` (for the app) and
+  `About these screenshots.md` (for you, Claude or Codex) give the PDF's
+  name, where and when it was saved, and which pages each screenshot became.
+- **Where they come from:** a screenshot that was filed in a library folder
+  (dragged there from the list, or added to the list from there) **moves**
+  to Used Screenshots: it is used, so it leaves the working folder. One that
+  was only copied or pasted is written there. A file elsewhere on the Mac
+  (the Desktop, Downloads) is copied and the original is left alone.
+- **From a PDF to its screenshots:** select the PDF, then **Screenshots** in
+  the panel (or right-click → Show Its Screenshots). **From screenshots to
+  their PDF:** select the folder or one screenshot, then **Show PDF**. The
+  PDF is found by its contents, so it is still found after you rename or
+  move it; a screenshot's line in the panel says which pages it became.
+- **Doing a PDF again:** select its folder under Used Screenshots → **Add to
+  List**: the screenshots come back in page order.
+- **Clearing out:** each folder (or all of Used Screenshots) can go to the
+  Trash; the PDFs are untouched. To stop keeping them, turn off **Settings →
+  Used screenshots**.
 
 ## What makes the PDF work well for Claude and Codex
 
@@ -143,7 +191,9 @@ runs `scripts/drag-test.swift`, which drags with the real pointer (list →
 folder, Finder file → folder, screenshot-thumbnail promise → library and
 list, library → list and folder, reorder), then clicks and types (save one
 selected row and count the PDF's pages, dismiss the Saved bar by ✕ and by
-Esc, double-click a PDF, Quick Look) and checks the results; locally it
+Esc, double-click a PDF, Quick Look, the used screenshots and their record,
+Delete then ⌘Z, and the list after a quit and relaunch) and checks the
+results; locally it
 runs only with `DRAG_TEST=1`, since it repoints the app at a test library.
 
 Drag and drop lives in AppKit (`LibraryOutline` is an NSOutlineView,
