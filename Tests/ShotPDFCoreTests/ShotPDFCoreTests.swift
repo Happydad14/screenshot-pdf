@@ -131,7 +131,7 @@ final class ShotPDFCoreTests: XCTestCase {
         let result = try PDFComposer.compose(sources, to: url, options: options)
         XCTAssertGreaterThan(result.pageCount, 3)
         let document = try XCTUnwrap(PDFDocument(url: url))
-        let raw = String(describing: PDFComposer.outline(title: "Deck", pages: result.pages))
+        let raw = String(describing: PDFComposer.outline(pages: result.pages, heights: []))
         let root = try XCTUnwrap(document.outlineRoot, "no outline in the PDF: \(raw)")
         XCTAssertEqual(root.numberOfChildren, 3, "outline: \(raw)")
         let children = (0..<root.numberOfChildren).compactMap { root.child(at: $0) }

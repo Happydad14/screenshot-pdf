@@ -155,8 +155,10 @@ public enum PDFComposer {
             context.endPDFPage()
         }
         if options.bookmarks, sources.count > 1 {
-            // Core Graphics has no Swift spelling for this one.
-            CGPDFContextSetOutline(context, Self.outline(title: options.title, pages: pages.map(\.info)) as CFDictionary)
+            // Core Graphics has no Swift spelling for this one, and it reports
+            // no errors: the tests read the outline back.
+            let heights = pages.map { CGFloat($0.pixelSize.height * options.pointsPerPixel) }
+            CGPDFContextSetOutline(context, Self.outline(pages: pages.map(\.info), heights: heights) as CFDictionary)
         }
         context.closePDF()
 
@@ -174,22 +176,25 @@ public enum PDFComposer {
         return ComposeResult(url: url, pageCount: pages.count, byteCount: bytes, pages: infos, markdown: markdown)
     }
 
-    /// The PDF's bookmarks: one per screenshot, named after it, pointing at
-    /// its first page (a tall capture takes several pages).
-    static func outline(title: String, pages: [PageInfo]) -> [String: Any] {
+    /// The PDF's bookmarks: one per screenshot, named after it, opening the
+    /// top of its first page (a tall capture takes several pages).
+    ///
+    /// The shape Core Graphics takes, or it writes no outline at all: a root
+    /// holding only the children; each child a title, a page number counted
+    /// from 1, and a point on that page as a rect of no size.
+    static func outline(pages: [PageInfo], heights: [CGFloat]) -> [String: Any] {
         var children: [[String: Any]] = []
         var seen = Set<Int>()
         for (offset, page) in pages.enumerated() where !seen.contains(page.sourceIndex) {
             seen.insert(page.sourceIndex)
+            let top = offset < heights.count ? heights[offset] : 0
             children.append([
                 kCGPDFOutlineTitle as String: Library.imageBaseName(page.sourceName),
-                kCGPDFOutlineDestination as String: NSNumber(value: offset + 1),
+                kCGPDFOutlineDestination as String: offset + 1,
+                kCGPDFOutlineDestinationRect as String: CGRect(x: 0, y: top, width: 0, height: 0).dictionaryRepresentation,
             ])
         }
-        return [
-            kCGPDFOutlineTitle as String: title,
-            kCGPDFOutlineChildren as String: children,
-        ]
+        return [kCGPDFOutlineChildren as String: children]
     }
 
     /// The recognised text, one section per page, for tools that read text
