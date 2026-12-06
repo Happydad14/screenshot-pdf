@@ -21,6 +21,13 @@ screenshot hands over a *promised* file, which nothing accepted.
   never takes one along).
 - `scripts/drag-test.swift` (run by `smoke-test.sh` in CI) drags with
   synthetic mouse events and checks the files and the list: seven steps.
+- A second bounce the test caught: a drag from another app (Finder, the
+  thumbnail) brings the app to the front while it is over a folder; the
+  rescan on activation reloaded the sidebar, AppKit lost the row it was
+  about to drop on, and refused the drop. The rescan now reloads only when
+  the folder changed, and the outline holds any reload while a drag is over
+  it. The unified log (subsystem `io.github.happydad14.screenshot-pdf`,
+  category `drag`) records each drop decision: kinds and counts, no names.
 - The empty state lost its two buttons (it sits under the transparent table,
   which takes the drops); the toolbar has both.
 

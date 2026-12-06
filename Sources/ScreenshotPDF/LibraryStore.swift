@@ -30,6 +30,8 @@ final class LibraryStore: ObservableObject {
     @Published var renameTarget: LibraryNode?
 
     private var index: [String: LibraryNode] = [:]
+    /// The folder the last scan was of (a new library folder always reloads).
+    private var scannedRoot = ""
 
     nonisolated private static func bool(_ key: String, default value: Bool) -> Bool {
         UserDefaults.standard.object(forKey: key) as? Bool ?? value
@@ -71,9 +73,16 @@ final class LibraryStore: ObservableObject {
         Library.fileName(name: name, folderName: namePrefix, date: addDate ? Date() : nil)
     }
 
+    /// Rescans the folder. The sidebar reloads only when something on disk
+    /// changed: the app rescans each time it comes to the front, which can
+    /// happen while a drag from another app is over a folder, and a reload
+    /// then would bounce the drop.
     func refresh() {
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        nodes = Library.scan(root)
+        let fresh = Library.scan(root)
+        guard fresh != nodes || scannedRoot != root.path else { return }
+        scannedRoot = root.path
+        nodes = fresh
         var map: [String: LibraryNode] = [:]
         func walk(_ list: [LibraryNode]) {
             for node in list {

@@ -33,6 +33,7 @@ struct LibrarySidebar: View {
                 Text(renameMessage)
             }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                dragLog.notice("app became active; library rescanned")
                 library.refresh()
             }
             // Prompts can also be opened from menus; start each with a fresh draft.

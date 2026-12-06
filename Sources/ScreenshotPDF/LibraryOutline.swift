@@ -54,6 +54,20 @@ final class LibraryOutlineController: NSObject, NSOutlineViewDataSource, NSOutli
     private var subscriptions = Set<AnyCancellable>()
     /// True while the code (not the user) changes the outline's selection.
     private var applyingSelection = false
+    /// A reload that waited for a drag to leave the outline.
+    private var reloadPending = false
+    /// True while a drag is over the outline. Reloading then throws away the
+    /// row AppKit is about to drop on, and the drop bounces back, so a reload
+    /// waits until the drag has dropped or left.
+    var dragInside = false {
+        didSet {
+            guard !dragInside, oldValue else { return }
+            if reloadPending {
+                reloadPending = false
+                reload()
+            }
+        }
+    }
 
     init(library: LibraryStore) {
         self.library = library
@@ -112,6 +126,14 @@ final class LibraryOutlineController: NSObject, NSOutlineViewDataSource, NSOutli
 
     func reload() {
         guard let outline else { return }
+        if dragInside {
+            if !reloadPending {
+                dragLog.notice("sidebar reload held until the drag is over")
+                waitForDragToEnd()
+            }
+            reloadPending = true
+            return
+        }
         let expanded = Set(allItems().filter { outline.isItemExpanded($0) }.map(\.id))
         let selected = selectedItems().map(\.id)
         if root.id != library.rootID {
@@ -156,6 +178,22 @@ final class LibraryOutlineController: NSObject, NSOutlineViewDataSource, NSOutli
         }
         select(ids: selected.isEmpty ? [library.selection].compactMap { $0 } : selected)
         applyingSelection = false
+    }
+
+    /// In case AppKit never says the drag ended: once the mouse button has
+    /// been up for a second, it is over.
+    private func waitForDragToEnd(releasedChecks: Int = 0) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.dragInside else { return }
+                let released = NSEvent.pressedMouseButtons & 1 == 0
+                if released && releasedChecks >= 1 {
+                    self.dragInside = false
+                } else {
+                    self.waitForDragToEnd(releasedChecks: released ? releasedChecks + 1 : 0)
+                }
+            }
+        }
     }
 
     private func allItems() -> [LibraryItem] {
@@ -413,6 +451,43 @@ final class MenuAction: NSObject {
 
 final class LibraryOutlineView: NSOutlineView {
     weak var controller: LibraryOutlineController?
+
+    // Tracks a drag over the outline (see `dragInside`). NSOutlineView does
+    // the dropping itself; each override only notes where the drag is and
+    // hands on to it.
+
+    private static func handles(_ selector: Selector) -> Bool {
+        NSOutlineView.instancesRespond(to: selector)
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        controller?.dragInside = true
+        guard Self.handles(#selector(NSDraggingDestination.draggingEntered(_:))) else { return [] }
+        return super.draggingEntered(sender)
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        if Self.handles(#selector(NSDraggingDestination.draggingExited(_:))) { super.draggingExited(sender) }
+        if controller?.dragInside == true { dragLog.notice("sidebar: the drag left") }
+        controller?.dragInside = false
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard Self.handles(#selector(NSDraggingDestination.performDragOperation(_:))) else { return false }
+        let done = super.performDragOperation(sender)
+        if !done { dragLog.notice("sidebar perform: AppKit refused the drop") }
+        return done
+    }
+
+    override func concludeDragOperation(_ sender: NSDraggingInfo?) {
+        if Self.handles(#selector(NSDraggingDestination.concludeDragOperation(_:))) { super.concludeDragOperation(sender) }
+        controller?.dragInside = false
+    }
+
+    override func draggingEnded(_ sender: NSDraggingInfo) {
+        if Self.handles(#selector(NSDraggingDestination.draggingEnded(_:))) { super.draggingEnded(sender) }
+        controller?.dragInside = false
+    }
 
     override func keyDown(with event: NSEvent) {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
