@@ -8,7 +8,7 @@ import SwiftUI
 /// `LibraryStore.actions(for:)`, so they always offer the same things.
 struct LibraryAction: Identifiable {
     enum Kind: String {
-        case addToList, open, quickLook, copyPDF, openText, showUsed, showPDF, reveal, rename, move, trash
+        case addToList, open, quickLook, copyPDF, openText, showUsed, showPDF, redo, reveal, rename, move, trash
         case newFolder, chooseRoot
     }
 
@@ -63,6 +63,7 @@ extension LibraryStore {
             LibraryAction(kind: .showPDF, title: "Show Its PDF", short: "Show PDF",
                           help: "Select the PDF these screenshots made, wherever it is in the library now") { library.showPDF(of: batch) }
         }
+        let redoHelp = "Put its screenshots back on the list to add, remove or reorder; saving then replaces the PDF"
 
         switch node.kind {
         case .folder:
@@ -80,6 +81,9 @@ extension LibraryStore {
                                           help: "Add this folder's screenshots to the list, in name order") { library.addToBatch([url]) })
             }
             if let showPDF { list.append(showPDF) }
+            if let batch, batch.folder.standardizedFileURL.path == url.standardizedFileURL.path {
+                list.append(LibraryAction(kind: .redo, title: "Redo Its PDF…", short: "Redo PDF…", help: redoHelp) { library.redo(batch) })
+            }
             if !inStorage {
                 list.append(LibraryAction(kind: .newFolder, title: "New Folder Inside…", short: "New Folder…",
                                           separatorBefore: hasShots) { library.newFolderParent = url })
@@ -102,6 +106,7 @@ extension LibraryStore {
             if let used = usedBatch(for: node) {
                 list.append(LibraryAction(kind: .showUsed, title: "Show Its Screenshots", short: "Screenshots",
                                           help: "Select the original screenshots this PDF was made from, kept in Used Screenshots") { library.showUsed(used) })
+                list.append(LibraryAction(kind: .redo, title: "Redo This PDF…", short: "Redo PDF…", help: redoHelp) { library.redo(used) })
             }
             list.append(LibraryAction(kind: .reveal, title: "Show in Finder") { library.reveal(url) })
             list.append(LibraryAction(kind: .rename, title: "Rename…", help: "Renames the PDF and its text file",
@@ -324,6 +329,39 @@ enum PDFIcon {
     }
 }
 
+/// Passes the arrow keys from the Quick Look panel to the sidebar, the way
+/// Finder's Quick Look steps through files.
+final class QuickLookKeys: NSObject, QLPreviewPanelDelegate {
+    @MainActor static let shared = QuickLookKeys()
+    /// The sidebar's tree.
+    @MainActor weak var target: NSResponder?
+
+    nonisolated func previewPanel(_ panel: QLPreviewPanel!, handle event: NSEvent!) -> Bool {
+        // The panel calls this on the main thread.
+        MainActor.assumeIsolated {
+            guard let event, event.type == .keyDown, event.keyCode == 125 || event.keyCode == 126,
+                  let target = QuickLookKeys.shared.target else { return false }
+            target.keyDown(with: event)
+            return true
+        }
+    }
+}
+
+/// The text of a PDF that has no text file beside it, page by page, for
+/// search (the invisible text layer the app writes is real PDF text).
+enum PDFText {
+    static func pages(of url: URL) -> [SearchPage] {
+        guard let document = PDFDocument(url: url) else { return [] }
+        var pages: [SearchPage] = []
+        for index in 0..<document.pageCount {
+            if let text = document.page(at: index)?.string, !text.isEmpty {
+                pages.append(SearchPage(number: index + 1, text: text))
+            }
+        }
+        return pages
+    }
+}
+
 /// Quick Look (Space), as in Finder: the panel floats over the window while
 /// the sidebar keeps the keyboard, so Space closes it again and the arrow
 /// keys step through the files.
@@ -344,13 +382,14 @@ final class QuickLook: NSObject, QLPreviewPanelDataSource {
             return
         }
         guard !urls.isEmpty, let panel = QLPreviewPanel.shared() else { return }
-        let window = NSApp.keyWindow
         self.urls = urls
-        panel.makeKeyAndOrderFront(nil)
+        panel.orderFront(nil)
         panel.dataSource = self
+        // The panel takes the keyboard; its delegate hands the arrow keys
+        // back to the sidebar, so they move the selection (the panel
+        // follows). Space and Esc close the panel, as everywhere.
+        panel.delegate = QuickLookKeys.shared
         panel.reloadData()
-        // Hand the keyboard back to the window the files were chosen in.
-        if let window, window !== panel { window.makeKey() }
     }
 
     /// The selection changed while the panel is up: show the new files.

@@ -2,8 +2,8 @@ import Foundation
 import UniformTypeIdentifiers
 
 /// A folder, a saved PDF or a screenshot in the library (a plain folder on disk).
-public struct LibraryNode: Identifiable, Hashable {
-    public enum Kind: Hashable {
+public struct LibraryNode: Identifiable, Hashable, Sendable {
+    public enum Kind: Hashable, Sendable {
         case folder, pdf, image
     }
 

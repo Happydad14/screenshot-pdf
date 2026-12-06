@@ -110,9 +110,13 @@ public enum UsedShots {
     /// Puts the screenshots of a just-saved PDF into the storage, numbered
     /// in page order, with the record. Screenshots filed in the library are
     /// moved; the others are written from their bytes.
+    ///
+    /// `replacing` is the batch of the PDF that was just saved over: it goes
+    /// to the Trash (recoverable) and the new batch takes its folder name,
+    /// so a PDF that is redone still has exactly one folder.
     @discardableResult
     public static func store(_ sources: [UsedSource], pages: [ClosedRange<Int>?], for pdf: URL, pageCount: Int,
-                             library: URL, date: Date = Date()) throws -> UsedBatch {
+                             library: URL, date: Date = Date(), replacing old: URL? = nil) throws -> UsedBatch {
         let fileManager = FileManager.default
         let usedRoot = root(in: library)
         try fileManager.createDirectory(at: usedRoot, withIntermediateDirectories: true)
@@ -151,6 +155,13 @@ public enum UsedShots {
                                 pageCount: pageCount, shots: shots)
         try encoder.encode(record).write(to: folder.appendingPathComponent(recordName), options: .atomic)
         try? about(record).write(to: folder.appendingPathComponent(aboutName), atomically: true, encoding: .utf8)
+        if let old, isInside(old, library: library), !isRoot(old, library: library),
+           old.standardizedFileURL.path != folder.standardizedFileURL.path,
+           fileManager.fileExists(atPath: old.path) {
+            try fileManager.trashItem(at: old, resultingItemURL: nil)
+            try fileManager.moveItem(at: folder, to: old)
+            return UsedBatch(folder: old, record: record)
+        }
         return UsedBatch(folder: folder, record: record)
     }
 
@@ -281,10 +292,16 @@ public struct SessionFile: Codable, Equatable, Sendable {
 
     public var batchName: String
     public var entries: [Entry]
+    /// Set while a PDF is being redone: the PDF that Save replaces, and the
+    /// folder of its kept screenshots.
+    public var rebuildingPDF: String?
+    public var rebuildingFrom: String?
 
-    public init(batchName: String = "", entries: [Entry] = []) {
+    public init(batchName: String = "", entries: [Entry] = [], rebuildingPDF: String? = nil, rebuildingFrom: String? = nil) {
         self.batchName = batchName
         self.entries = entries
+        self.rebuildingPDF = rebuildingPDF
+        self.rebuildingFrom = rebuildingFrom
     }
 }
 

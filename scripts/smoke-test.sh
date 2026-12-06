@@ -65,15 +65,29 @@ if [ "${CI:-}" = "true" ] || [ "${DRAG_TEST:-}" = "1" ]; then
   swift scripts/make-fixture.swift "$out/03-promise.png" 1200 800 "Promised DELTA screenshot"
   swift scripts/make-fixture.swift "$out/04-file.png" 1200 800 "Finder ECHO screenshot"
   swift scripts/make-fixture.swift "$out/05-promise.png" 1200 800 "Promised FOXTROT screenshot"
+  swift scripts/make-fixture.swift "$out/06-collect.png" 1200 800 "Collected GOLF screenshot"
+  # Collect watches the folder macOS saves screenshots to; give the test its own.
+  mkdir -p "$out/shots"
+  previous_shots="$(defaults read "$domain" screenshotFolderPath 2>/dev/null || true)"
+  defaults write "$domain" screenshotFolderPath "$PWD/$out/shots"
   lib="$PWD/$out/library"
   mkdir -p "$lib/KKR" "$lib/Vista"
   previous="$(defaults read "$domain" libraryPath 2>/dev/null || true)"
   defaults write "$domain" libraryPath "$lib"
   swiftc -O scripts/drag-test.swift -o build/drag-test
+  status=0
+  # First, an empty library: the window must fit the screen and say how to start.
+  mkdir -p "$out/empty-library"
+  defaults write "$domain" libraryPath "$PWD/$out/empty-library"
+  open -a "$PWD/$app"
+  sleep 6
+  build/drag-test --fits x "$PWD/$out" || status=$?
+  pkill -x ScreenshotPDF || true
+  sleep 2
+  defaults write "$domain" libraryPath "$lib"
   open -a "$PWD/$app" "$out/01-company.png" "$out/02-scrolling.png"
   sleep 6
-  status=0
-  build/drag-test "$lib" "$PWD/$out" "$PWD/$out" || status=$?
+  build/drag-test "$lib" "$PWD/$out" "$PWD/$out" || status=1
   echo "What the app decided (unified log):"
   log show --last 5m --style compact \
     --predicate 'subsystem == "io.github.happydad14.screenshot-pdf"' 2>/dev/null | tail -60 || true
@@ -83,8 +97,13 @@ if [ "${CI:-}" = "true" ] || [ "${DRAG_TEST:-}" = "1" ]; then
     sleep 2
     open -a "$PWD/$app"
     sleep 6
-    build/drag-test --rows 4 "$PWD/$out" || status=$?
+    build/drag-test --rows 5 "$PWD/$out" || status=$?
     pkill -x ScreenshotPDF || true
+  fi
+  if [ -n "$previous_shots" ]; then
+    defaults write "$domain" screenshotFolderPath "$previous_shots"
+  else
+    defaults delete "$domain" screenshotFolderPath 2>/dev/null || true
   fi
   if [ -n "$previous" ]; then
     defaults write "$domain" libraryPath "$previous"

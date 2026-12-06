@@ -1,5 +1,59 @@
 # Handoff
 
+## 2026-12-06 (night): the recommended features, all built
+
+Bryan, on the list of recommendations at the end of the review: "Yes add
+all of that".
+
+- **Collect takes ordinary screenshots** (`ScreenshotWatch`): while Collect
+  is on, new files in macOS's screenshot folder that carry macOS's
+  screenshot mark (the `kMDItemIsScreenCapture` extended attribute) or its
+  name prefix are added once their size has stopped changing. Files already
+  there, and other images, are not. The file is left in place. Settings →
+  Collect turns it off. First use may bring macOS's "access your Desktop
+  folder" prompt.
+- **Search** (`LibrarySearch`): a field at the top of the sidebar (⌘F).
+  All words must match, in the name or the PDF's text (`.md`, or the PDF's
+  own text layer when there is no `.md`); results show page and snippet.
+  The tree stays alive under the results so the action panel keeps working.
+- **Redo a PDF** (`ShotStore.beginRebuild`, `UsedShots.store(replacing:)`):
+  "Redo PDF…" on a PDF or its used folder puts the screenshots back (one
+  undo step restores the previous list); Save reads "Replace PDF" and
+  writes over the file; the old batch of kept screenshots goes to the Trash
+  and the new one takes its folder name. Survives a relaunch (session).
+- **Bookmarks:** `PDFComposer` writes a PDF outline, one entry per
+  screenshot, with `CGPDFContextSetOutline` (no PDFKit rewrite, so the JPEG
+  passthrough is untouched).
+- **Compact rows** (toolbar, ⇧⌘L), **two-line sidebar rows** (date and
+  pages or pixels), **an empty-library hint** with New Folder….
+- drag-test steps 17 to 24 cover these plus what was untested before:
+  Return-to-rename with undo, Esc-to-deselect, "Remove the N Saved" with
+  undo, Clear with undo, the Library menu (13a, 14), arrow keys in Quick
+  Look (13a), and step 0: the window on an empty library.
+
+**Found while testing** (each has a comment where it bit)
+
+- *The empty-library hint pushed the Save button off the screen.* A SwiftUI
+  `Text` with `.fixedSize(vertical: true)` in the sidebar made the window's
+  minimum height taller than the display. Seen only in the CI screenshot;
+  step 0 (`drag-test --fits`) now checks the window fits. Don't use
+  `fixedSize` on text outside a scroll view or a fixed-width form.
+- *Quick Look takes the keyboard whatever it is told* (`orderFront` too), so
+  the arrow keys reach the sidebar through the panel's delegate
+  (`QuickLookKeys`), not by keeping the main window key.
+- *Core Graphics writes no outline, and reports nothing,* unless the root
+  dictionary holds only `kCGPDFOutlineChildren` and every entry has a
+  `kCGPDFOutlineDestinationRect`. `context.setOutline` does not exist in
+  Swift; the C name does.
+- *Synthetic events inherit the last modifiers.* After a posted ⌘ shortcut,
+  later clicks and letters carried ⌘ (⌘H hid the app, ⌘-clicks toggled
+  selections) until the test set `flags = []` on every event it posts.
+
+Still without a test step: Move to… (a file dialog), the Settings switches,
+the over-100-pages warning.
+
+REBUILD ON THE MAC: `cd ~/screenshot-pdf && git pull && scripts/build-app.sh --install && open "/Applications/Screenshot PDF.app"`.
+
 ## 2026-12-06 (evening): review of the whole flow, and Used Screenshots
 
 Bryan: the four fixes "should have been already caught", so "step back and
@@ -81,7 +135,7 @@ screenshots on disk with their record, PDF ↔ screenshots; Delete then ⌘Z;
 the list after a quit and relaunch) and unit tests for `UsedShots`,
 `SessionStore`, `Library.displayName` and the storage's place in the scan.
 
-**Recommended next, not built** (in the order I'd do them)
+**Recommended next** (all built later the same day, see the entry above)
 
 1. *Collect plain ⌘⇧4 screenshots too.* Collect only sees copied images
    (⌃⇧⌘4). Watching the macOS screenshot folder while Collect is on would

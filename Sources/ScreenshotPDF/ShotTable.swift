@@ -54,7 +54,7 @@ final class ShotTableController: NSObject, NSTableViewDataSource, NSTableViewDel
         table.headerView = nil
         table.style = .inset
         table.backgroundColor = .clear
-        table.rowHeight = 96
+        table.rowHeight = store.compactRows ? ShotCell.compactHeight : ShotCell.regularHeight
         table.allowsMultipleSelection = true
         table.allowsEmptySelection = true
         table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
@@ -98,6 +98,15 @@ final class ShotTableController: NSObject, NSTableViewDataSource, NSTableViewDel
         store.$savedIn
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.reload() } }
+            .store(in: &subscriptions)
+        store.$compactRows
+            .receive(on: RunLoop.main)
+            .sink { [weak self] compact in
+                MainActor.assumeIsolated {
+                    self?.table.rowHeight = compact ? ShotCell.compactHeight : ShotCell.regularHeight
+                    self?.reload()
+                }
+            }
             .store(in: &subscriptions)
         return scroll
     }
@@ -148,7 +157,8 @@ final class ShotTableController: NSObject, NSTableViewDataSource, NSTableViewDel
         let shot = shots[row]
         let cell = (tableView.makeView(withIdentifier: ShotCell.identifier, owner: nil) as? ShotCell) ?? ShotCell()
         let store = self.store
-        cell.show(number: row + 1, shot: shot, pages: store.pageCount(for: shot), savedIn: store.savedIn[shot.id]) {
+        cell.show(number: row + 1, shot: shot, pages: store.pageCount(for: shot), savedIn: store.savedIn[shot.id],
+                  compact: store.compactRows) {
             store.remove([shot.id])
         }
         return cell
@@ -323,6 +333,12 @@ final class ShotTableView: NSTableView {
 
 final class ShotCell: NSTableCellView {
     static let identifier = NSUserInterfaceItemIdentifier("ShotCell")
+    /// Row heights: with a thumbnail you can read, or small, for long lists.
+    static let regularHeight: CGFloat = 96
+    static let compactHeight: CGFloat = 44
+
+    private var thumbnailWidth: NSLayoutConstraint!
+    private var thumbnailHeight: NSLayoutConstraint!
 
     private let number = NSTextField(labelWithString: "")
     private let thumbnail = NSImageView()
@@ -361,14 +377,16 @@ final class ShotCell: NSTableCellView {
         removeButton.target = self
         removeButton.action = #selector(removeClicked(_:))
         removeButton.toolTip = "Remove from the list"
+        thumbnailWidth = thumbnail.widthAnchor.constraint(equalToConstant: 132)
+        thumbnailHeight = thumbnail.heightAnchor.constraint(equalToConstant: 84)
         NSLayoutConstraint.activate([
             number.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
             number.widthAnchor.constraint(equalToConstant: 30),
             number.centerYAnchor.constraint(equalTo: centerYAnchor),
             thumbnail.leadingAnchor.constraint(equalTo: number.trailingAnchor, constant: 12),
             thumbnail.centerYAnchor.constraint(equalTo: centerYAnchor),
-            thumbnail.widthAnchor.constraint(equalToConstant: 132),
-            thumbnail.heightAnchor.constraint(equalToConstant: 84),
+            thumbnailWidth,
+            thumbnailHeight,
             name.leadingAnchor.constraint(equalTo: thumbnail.trailingAnchor, constant: 14),
             name.bottomAnchor.constraint(equalTo: centerYAnchor, constant: -1),
             name.trailingAnchor.constraint(lessThanOrEqualTo: removeButton.leadingAnchor, constant: -10),
@@ -387,7 +405,9 @@ final class ShotCell: NSTableCellView {
         fatalError("not used")
     }
 
-    func show(number index: Int, shot: Shot, pages: Int, savedIn: String?, onRemove: @escaping () -> Void) {
+    func show(number index: Int, shot: Shot, pages: Int, savedIn: String?, compact: Bool, onRemove: @escaping () -> Void) {
+        thumbnailWidth.constant = compact ? 54 : 132
+        thumbnailHeight.constant = compact ? 34 : 84
         number.stringValue = "\(index)"
         thumbnail.image = shot.thumbnail
         thumbnail.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
