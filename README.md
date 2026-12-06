@@ -12,11 +12,16 @@ file instead of many images.
   screenshot you copy lands in the list without you switching windows.
 - **Reorder** by dragging rows. **Delete** removes the selected rows,
   double-click or Space previews one, and exact duplicates are skipped.
+- **Save only some of them:** select rows (⌘-click or ⇧-click for several)
+  and the button reads **Save 3 Selected**: the PDF holds just those, in list
+  order. With nothing selected (click the empty space under the list) it
+  saves them all. The list stays as it is either way.
 - **Name it and file it:** pick a folder in the **Library** sidebar, type a
   name (or let the app suggest one), press **⌘S**. The PDF lands in that
   folder, e.g. `KKR/KKR - Portfolio 2026-12-02.pdf`. Then **drag it** from the
   sidebar (or the green bar) into a Claude or Codex window, or **Copy PDF**
-  and paste. **⇧⌘S** saves anywhere else through the usual dialog.
+  and paste. **⇧⌘S** saves anywhere else through the usual dialog. The green
+  "Saved" bar stays until you close it with its **✕** or **Esc**.
 - **File the screenshots themselves:** drag rows from the list onto a folder
   in the sidebar and the images are saved there (the list keeps them, and
   that folder becomes where ⌘S saves the PDF). Screenshots dragged in from
@@ -35,9 +40,14 @@ Claude Code and Codex see exactly what the app shows.
 - **Filing:** the library holds PDFs and screenshots. Drag either (or whole
   folders) onto a folder to move them; hold ⌥ to copy. Screenshots dragged
   from the list, from Finder or from the floating thumbnail after ⌘⇧4, and
-  PDFs from Finder (e.g. Downloads), are copied in. Right-click for Open,
-  Copy PDF, Open Text File, Show in Finder, Rename and Move to Trash
-  (recoverable; ⌘⌫ too). Double-click opens a file.
+  PDFs from Finder (e.g. Downloads), are copied in.
+- **Select, then act:** click (or double-click) a PDF or screenshot and its
+  row turns the accent colour; a panel under the tree shows its pages, size
+  and whether it has a text file, with buttons for Open (also Return or ⌘↓),
+  Quick Look (Space), Copy PDF, Open Text, Show in Finder, Rename, Move to…
+  and Move to Trash (recoverable; ⌘⌫ too). Right-click offers the same list.
+  PDFs carry a red "PDF" icon; screenshots keep the picture icon.
+  Double-clicking a folder opens or closes it.
 - **Back into a PDF:** drag screenshots from the library into the list, or
   right-click a screenshot (**Add to the List**) or a folder (**Add Its
   Screenshots to the List**, in name order, which for screenshots is the
@@ -131,7 +141,9 @@ pull request. Linux sessions (Claude Code on the web, Codex) cannot compile
 Swift for macOS, so that run is the compile check. In CI the smoke test also
 runs `scripts/drag-test.swift`, which drags with the real pointer (list →
 folder, Finder file → folder, screenshot-thumbnail promise → library and
-list, library → list and folder, reorder) and checks the results; locally it
+list, library → list and folder, reorder), then clicks and types (save one
+selected row and count the PDF's pages, dismiss the Saved bar by ✕ and by
+Esc, double-click a PDF, Quick Look) and checks the results; locally it
 runs only with `DRAG_TEST=1`, since it repoints the app at a test library.
 
 Drag and drop lives in AppKit (`LibraryOutline` is an NSOutlineView,
