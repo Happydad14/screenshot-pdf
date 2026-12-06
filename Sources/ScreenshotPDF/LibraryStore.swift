@@ -16,6 +16,9 @@ final class LibraryStore: ObservableObject {
     /// The selected sidebar row (a path). Its folder, or a file's folder, is
     /// where ⌘S saves.
     @Published var selection: String?
+    /// Every selected sidebar row (paths, top to bottom), kept in step by the
+    /// outline. The action panel under the tree works on these.
+    @Published var selectedIDs: [String] = []
 
     // Naming options, remembered between launches.
     @Published var prefixFolderName = LibraryStore.bool("prefixFolderName", default: true) {
@@ -49,6 +52,19 @@ final class LibraryStore: ObservableObject {
     var rootID: String { root.path }
 
     func node(_ id: String) -> LibraryNode? { index[id] }
+
+    /// The selected folders, PDFs and screenshots (never the library itself).
+    var selectedNodes: [LibraryNode] { selectedIDs.compactMap { index[$0] } }
+
+    private var detailCache: [LibraryNode: FileDetails] = [:]
+
+    /// Pages, pixels and size of a file, read once per version of the file.
+    func details(for node: LibraryNode) -> FileDetails {
+        if let hit = detailCache[node] { return hit }
+        let details = Library.details(of: node.url)
+        detailCache[node] = details
+        return details
+    }
 
     /// Where ⌘S saves: the selected folder, a selected file's folder, or the root.
     var saveFolder: URL {
@@ -92,6 +108,7 @@ final class LibraryStore: ObservableObject {
         }
         walk(nodes)
         index = map
+        detailCache = [:]
         if let selection, selection != rootID, map[selection] == nil { self.selection = nil }
         revision += 1
     }

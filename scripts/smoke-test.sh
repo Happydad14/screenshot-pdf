@@ -43,7 +43,8 @@ echo "App launched and stayed up"
 
 # Drag and drop with the real pointer: list → folder, Finder-style file →
 # folder, a promised file (what the floating screenshot thumbnail sends) →
-# library and list, library → list, library → folder, and reordering. CI only
+# library and list, library → list, library → folder, and reordering; then
+# saving a selection, dismissing the Saved bar and selecting a PDF. CI only
 # (or DRAG_TEST=1): it points the app at a throwaway library and moves the
 # mouse. It needs the Accessibility permission and prints SKIP without it.
 if [ "${CI:-}" = "true" ] || [ "${DRAG_TEST:-}" = "1" ]; then

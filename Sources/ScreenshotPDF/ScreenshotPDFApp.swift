@@ -60,10 +60,10 @@ struct AppCommands: Commands {
                 .keyboardShortcut("n", modifiers: [.command, .shift])
         }
         CommandGroup(replacing: .saveItem) {
-            Button("Save PDF") { store.save() }
+            Button(store.saveScope.isPartial ? "Save \(store.saveScope.indices.count) Selected as PDF" : "Save PDF") { store.save() }
                 .keyboardShortcut("s")
                 .disabled(store.shots.isEmpty || store.progress != nil)
-            Button("Save PDF As…") { store.saveAs() }
+            Button(store.saveScope.isPartial ? "Save \(store.saveScope.indices.count) Selected As…" : "Save PDF As…") { store.saveAs() }
                 .keyboardShortcut("s", modifiers: [.command, .shift])
                 .disabled(store.shots.isEmpty || store.progress != nil)
             Divider()

@@ -1,5 +1,44 @@
 # Handoff
 
+## 2026-12-06 (later): four fixes from Bryan
+
+Bryan (on the 2026-12-02 build): the "Saved …" message can't be dismissed;
+Save includes every image even when some are selected; it's unclear how to
+select a PDF on the left and act on it; PDF icons should be red.
+
+- **Saved bar:** has a ✕ at its right end, and Esc dismisses it while the
+  main window is key. It no longer disappears by itself when the list
+  changes: it stays until ✕, Esc, Rename…, New Batch or the next save.
+- **Save takes the selection:** with some rows selected, ⌘S and ⇧⌘S save only
+  those, in list order (`BatchSelection.scope`, unit-tested; none or all
+  selected = the whole list). The button reads "Save 3 Selected", the bottom
+  line and window subtitle say "3 of 8 screenshots selected", and the Saved
+  bar says "3 of 8 screenshots". The list is left alone. The wand (⌥⌘L)
+  reads the first selected row when rows are selected.
+- **Sidebar selection:** the selected row keeps its accent colour when the
+  sidebar isn't focused (`LibraryRowView`). A panel under the tree
+  (`SelectionPanel`) shows the selection's name, pages, size and text file,
+  with its actions as buttons. The panel and the right-click menu are both
+  built from `LibraryStore.actions(for:)`. New: Quick Look (Space), Move to…
+  (folder picker, library folders only), Return / ⌘↓ to open.
+  **Double-click on a PDF or screenshot now selects it; it no longer opens
+  Preview.** Folders still open and close on double-click.
+- **Red PDF icon** (`PDFIcon`, drawn in code: red page, white "PDF") in the
+  sidebar, the panel and the Saved bar (which used the Finder icon).
+- The sidebar is a plain VStack (tree, panel, footer) rather than a
+  safe-area inset, so the panel never covers the last rows.
+- `scripts/drag-test.swift` has six more steps (8 to 13): save 1 selected row
+  and count the PDF's pages, ✕ on the Saved bar, empty-space click then ⌘S
+  saves all, Esc on the bar, double-click a PDF (selected, panel shown,
+  Preview not launched), Quick Look opens a window.
+
+Choices where the brief left room: the Saved bar also survives list edits
+(the brief said "stays until acknowledged"); the panel shows for folders
+too; the panel has the red icon, not a first-page thumbnail; Quick Look
+closes with Esc or its own close button.
+
+REBUILD ON THE MAC: `cd ~/screenshot-pdf && git pull && scripts/build-app.sh --install && open "/Applications/Screenshot PDF.app"`.
+
 ## 2026-12-06: drag and drop that works; screenshots in the library
 
 Bryan: "when I try to drag a screenshot into a folder it just bounces back".

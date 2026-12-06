@@ -72,6 +72,7 @@ final class ShotTableController: NSObject, NSTableViewDataSource, NSTableViewDel
         table.menu = menu
         table.setAccessibilityIdentifier("batch-table")
         self.table = table
+        store.listView = table
 
         let scroll = NSScrollView()
         scroll.documentView = table

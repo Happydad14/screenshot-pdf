@@ -258,6 +258,54 @@ final class LibraryTests: XCTestCase {
 
     // MARK: Helpers
 
+    // MARK: Saving part of the list, and what the action panel shows
+
+    func testSaveScopeTakesTheSelectedRowsInListOrder() {
+        let ids = ["a", "b", "c", "d"]
+        XCTAssertEqual(BatchSelection.scope(of: ids, selected: ["d", "b"]),
+                       BatchSelection.Scope(indices: [1, 3], isPartial: true))
+        XCTAssertEqual(BatchSelection.scope(of: ids, selected: []),
+                       BatchSelection.Scope(indices: [0, 1, 2, 3], isPartial: false), "nothing selected: everything")
+        XCTAssertEqual(BatchSelection.scope(of: ids, selected: Set(ids)),
+                       BatchSelection.Scope(indices: [0, 1, 2, 3], isPartial: false), "all selected: everything")
+        XCTAssertEqual(BatchSelection.scope(of: ids, selected: ["gone"]),
+                       BatchSelection.Scope(indices: [0, 1, 2, 3], isPartial: false), "a removed row doesn't count")
+        XCTAssertEqual(BatchSelection.scope(of: ids, selected: ["gone", "a"]),
+                       BatchSelection.Scope(indices: [0], isPartial: true))
+        XCTAssertEqual(BatchSelection.scope(of: [String](), selected: ["a"]),
+                       BatchSelection.Scope(indices: [], isPartial: false))
+    }
+
+    func testCountLabel() {
+        XCTAssertEqual(BatchSelection.countLabel(saving: 3, of: 8), "3 of 8 screenshots")
+        XCTAssertEqual(BatchSelection.countLabel(saving: 8, of: 8), "8 screenshots")
+        XCTAssertEqual(BatchSelection.countLabel(saving: 1, of: 1), "1 screenshot")
+    }
+
+    func testDetailsCountPagesAndPixels() throws {
+        let png = try XCTUnwrap(ImageLoading.encode(smallImage(), as: .png))
+        let image = root.appendingPathComponent("shot.png")
+        try png.write(to: image)
+        let imageDetails = Library.details(of: image)
+        XCTAssertEqual(imageDetails.pixelWidth, 40)
+        XCTAssertEqual(imageDetails.pixelHeight, 30)
+        XCTAssertEqual(imageDetails.byteCount, png.count)
+        XCTAssertNil(imageDetails.pageCount)
+
+        let pdf = root.appendingPathComponent("two.pdf")
+        var options = ComposeOptions()
+        options.recognizeText = false
+        _ = try PDFComposer.compose([SourceImage(name: "one", data: png), SourceImage(name: "two", data: png)],
+                                    to: pdf, options: options)
+        let pdfDetails = Library.details(of: pdf)
+        XCTAssertEqual(pdfDetails.pageCount, 2)
+        XCTAssertGreaterThan(pdfDetails.byteCount, 0)
+        XCTAssertNil(pdfDetails.pixelWidth)
+
+        XCTAssertEqual(Library.details(of: root.appendingPathComponent("missing.pdf")),
+                       FileDetails(byteCount: 0))
+    }
+
     @discardableResult
     func touch(_ relative: String) throws -> URL {
         let url = root.appendingPathComponent(relative)

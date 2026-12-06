@@ -178,6 +178,13 @@ final class LibraryOutlineController: NSObject, NSOutlineViewDataSource, NSOutli
         }
         select(ids: selected.isEmpty ? [library.selection].compactMap { $0 } : selected)
         applyingSelection = false
+        publishSelection()
+    }
+
+    /// Tells the store every selected row, for the action panel.
+    private func publishSelection() {
+        let ids = selectedItems().filter { !$0.isRoot }.map(\.id)
+        if library.selectedIDs != ids { library.selectedIDs = ids }
     }
 
     /// In case AppKit never says the drag ended: once the mouse button has
@@ -241,6 +248,7 @@ final class LibraryOutlineController: NSObject, NSOutlineViewDataSource, NSOutli
             outline.deselectAll(nil)
             applyingSelection = false
         }
+        publishSelection()
     }
 
     // MARK: Data source
@@ -269,24 +277,58 @@ final class LibraryOutlineController: NSObject, NSOutlineViewDataSource, NSOutli
         return cell
     }
 
+    /// The selected row keeps its accent colour when the sidebar isn't
+    /// focused, so it is always plain what the action panel is about.
+    func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
+        LibraryRowView()
+    }
+
     func outlineViewSelectionDidChange(_ notification: Notification) {
         guard !applyingSelection else { return }
         let primary = selectedItems().first?.id
         if library.selection != primary { library.selection = primary }
+        publishSelection()
     }
 
+    /// Double-click: a folder opens or closes; a PDF or screenshot is
+    /// selected, with its actions in the panel under the tree (Open is a
+    /// button there, or Return).
     @objc func doubleClicked(_ sender: Any?) {
         let row = outline.clickedRow
         guard row >= 0, let item = outline.item(atRow: row) as? LibraryItem else { return }
         if item.isFolder {
-            if outline.isItemExpanded(item) {
-                outline.collapseItem(item)
-            } else {
-                outline.expandItem(item)
-            }
+            toggle(item)
         } else {
-            library.open(item.url)
+            if !outline.selectedRowIndexes.contains(row) {
+                outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            }
+            outline.window?.makeFirstResponder(outline)
         }
+    }
+
+    private func toggle(_ folder: LibraryItem) {
+        if outline.isItemExpanded(folder) {
+            outline.collapseItem(folder)
+        } else {
+            outline.expandItem(folder)
+        }
+    }
+
+    /// Return or ⌘↓: opens the selected files; a folder opens or closes.
+    func openSelection() {
+        let selected = selectedItems().filter { !$0.isRoot }
+        let files = selected.filter { !$0.isFolder }
+        if files.isEmpty {
+            if selected.count == 1, let folder = selected.first { toggle(folder) }
+        } else {
+            for file in files.prefix(10) { library.open(file.url) }
+        }
+    }
+
+    /// Space, as in Finder.
+    func quickLookSelection() {
+        let files = selectedItems().filter { !$0.isFolder }.map(\.url)
+        QuickLook.shared.toggle(files)
     }
 
     // MARK: Dragging out (to a folder, the list, Finder, Claude or Codex)
@@ -360,65 +402,18 @@ final class LibraryOutlineController: NSObject, NSOutlineViewDataSource, NSOutli
 
     // MARK: Right-click menu
 
+    /// The same actions as the panel under the tree (`LibraryStore.actions`).
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        let library = self.library
         let row = outline.clickedRow
         var targets: [LibraryItem] = [root]
         if row >= 0, let clicked = outline.item(atRow: row) as? LibraryItem {
             targets = outline.selectedRowIndexes.contains(row) ? selectedItems() : [clicked]
         }
         if targets.count > 1 { targets.removeAll(where: \.isRoot) }
-
-        if targets.count > 1 {
-            let urls = targets.map(\.url)
-            let shots = targets.filter { $0.node?.kind == .image || $0.node?.kind == .folder }.count
-            if shots > 0 {
-                menu.addItem(action("Add \(shots) to the List") { library.addToBatch(urls) })
-            }
-            menu.addItem(action("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(urls) })
-            menu.addItem(.separator())
-            menu.addItem(action("Move \(targets.count) Items to Trash") { library.trash(urls) })
-            return
-        }
-
-        guard let item = targets.first else { return }
-        let url = item.url
-        guard let node = item.node else {
-            menu.addItem(action("New Folder…") { library.newFolderParent = library.root })
-            menu.addItem(action("Show in Finder") { library.reveal(library.root) })
-            menu.addItem(.separator())
-            menu.addItem(action("Choose Library Folder…") { library.chooseRoot() })
-            return
-        }
-        switch node.kind {
-        case .folder:
-            if !ImageLoading.imageFiles(inFolder: url).isEmpty {
-                menu.addItem(action("Add Its Screenshots to the List") { library.addToBatch([url]) })
-                menu.addItem(.separator())
-            }
-            menu.addItem(action("New Folder Inside…") { library.newFolderParent = url })
-            menu.addItem(action("Rename…") { library.renameTarget = node })
-            menu.addItem(action("Show in Finder") { library.reveal(url) })
-            menu.addItem(.separator())
-            menu.addItem(action("Move to Trash") { library.trash([url]) })
-        case .pdf:
-            menu.addItem(action("Open") { library.open(url) })
-            menu.addItem(action("Copy PDF") { library.copy(url) })
-            if node.hasText {
-                menu.addItem(action("Open Text File") { library.open(Library.sidecar(of: url)) })
-            }
-            menu.addItem(action("Show in Finder") { library.reveal(url) })
-            menu.addItem(.separator())
-            menu.addItem(action("Rename…") { library.renameTarget = node })
-            menu.addItem(action("Move to Trash") { library.trash([url]) })
-        case .image:
-            menu.addItem(action("Add to the List") { library.addToBatch([url]) })
-            menu.addItem(action("Open") { library.open(url) })
-            menu.addItem(action("Show in Finder") { library.reveal(url) })
-            menu.addItem(.separator())
-            menu.addItem(action("Rename…") { library.renameTarget = node })
-            menu.addItem(action("Move to Trash") { library.trash([url]) })
+        for entry in library.actions(for: targets.compactMap(\.node)) {
+            if entry.separatorBefore, menu.numberOfItems > 0 { menu.addItem(.separator()) }
+            menu.addItem(action(entry.title, entry.run))
         }
     }
 
@@ -490,12 +485,40 @@ final class LibraryOutlineView: NSOutlineView {
     }
 
     override func keyDown(with event: NSEvent) {
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if flags == .command, event.keyCode == 51 { // ⌘⌫
-            controller?.trashSelection()
-            return
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if flags == .command {
+            switch event.keyCode {
+            case 51: // ⌘⌫
+                controller?.trashSelection()
+                return
+            case 125: // ⌘↓ opens, as in Finder
+                controller?.openSelection()
+                return
+            default:
+                break
+            }
+        } else if flags.isEmpty {
+            switch event.keyCode {
+            case 36, 76: // Return, Enter
+                controller?.openSelection()
+                return
+            case 49: // Space
+                controller?.quickLookSelection()
+                return
+            default:
+                break
+            }
         }
         super.keyDown(with: event)
+    }
+}
+
+/// A row whose selection is always drawn in the accent colour, not the grey
+/// AppKit uses once the sidebar loses the keyboard.
+final class LibraryRowView: NSTableRowView {
+    override var isEmphasized: Bool {
+        get { true }
+        set {}
     }
 }
 
@@ -538,15 +561,30 @@ final class LibraryCell: NSTableCellView {
         fatalError("not used")
     }
 
+    private var isPDF = false
+
+    /// The red PDF icon turns white on a selected row.
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet { if isPDF { showPDFIcon() } }
+    }
+
+    private func showPDFIcon() {
+        icon.image = PDFIcon.image(side: 18, emphasized: backgroundStyle == .emphasized)
+    }
+
     func show(_ item: LibraryItem, rootPath: String) {
-        let symbol: String
-        switch item.node?.kind {
-        case nil: symbol = "books.vertical"
-        case .folder?: symbol = "folder"
-        case .pdf?: symbol = "doc.richtext"
-        case .image?: symbol = "photo"
+        isPDF = item.node?.kind == .pdf
+        if isPDF {
+            showPDFIcon()
+        } else {
+            let symbol: String
+            switch item.node?.kind {
+            case nil: symbol = "books.vertical"
+            case .folder?: symbol = "folder"
+            default: symbol = "photo"
+            }
+            icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         }
-        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         label.stringValue = item.isRoot ? "Library" : (item.node?.name ?? item.url.lastPathComponent)
         badge.isHidden = item.node?.hasText != true
         switch item.node?.kind {
@@ -555,10 +593,10 @@ final class LibraryCell: NSTableCellView {
         case .folder?:
             toolTip = "Drop screenshots or PDFs here to file them. Select it, then ⌘S saves the PDF here."
         case .pdf?:
-            toolTip = "\(item.url.lastPathComponent): drag into Claude or Codex, or onto a folder"
+            toolTip = "\(item.url.lastPathComponent): select it for its actions below; drag into Claude or Codex, or onto a folder"
                 + (item.node?.hasText == true ? "\nHas a text file (.md) for Codex" : "")
         case .image?:
-            toolTip = "\(item.url.lastPathComponent): drag into the list to put it in a PDF, or onto a folder"
+            toolTip = "\(item.url.lastPathComponent): select it for its actions below; drag into the list to put it in a PDF, or onto a folder"
         }
     }
 }

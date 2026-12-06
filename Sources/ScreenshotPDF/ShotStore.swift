@@ -18,7 +18,9 @@ struct SavedPDF {
     let textURL: URL?
     let pageCount: Int
     let byteCount: Int
+    /// How many screenshots went into the PDF, and how many the list held.
     let screenshotCount: Int
+    let listCount: Int
 }
 
 struct WorkProgress {
@@ -69,6 +71,8 @@ final class ShotStore: ObservableObject {
     private var collectActivity: NSObjectProtocol?
     private var lastChangeCount = 0
     private var noticeTask: Task<Void, Never>?
+    /// The list's view, set by `ShotTable`: its window is the main window.
+    weak var listView: NSView?
 
     nonisolated private static func bool(_ key: String, default value: Bool) -> Bool {
         UserDefaults.standard.object(forKey: key) as? Bool ?? value
@@ -82,6 +86,28 @@ final class ShotStore: ObservableObject {
 
     func pageCount(for shot: Shot) -> Int {
         PageSplitter.pageCount(width: shot.pixelWidth, height: shot.pixelHeight, options: splitOptions)
+    }
+
+    // MARK: What a save takes
+
+    /// The selected rows, or the whole list when none (or all) are selected.
+    var saveScope: BatchSelection.Scope {
+        BatchSelection.scope(of: shots.map(\.id), selected: selection)
+    }
+
+    /// The screenshots Save and Save As put in the PDF, in list order.
+    var shotsToSave: [Shot] {
+        saveScope.indices.map { shots[$0] }
+    }
+
+    /// "8 screenshots", or "3 of 8 screenshots" when only some are selected.
+    var saveCountLabel: String {
+        BatchSelection.countLabel(saving: saveScope.indices.count, of: shots.count)
+    }
+
+    var saveButtonTitle: String {
+        let scope = saveScope
+        return scope.isPartial ? "Save \(scope.indices.count) Selected" : "Save PDF"
     }
 
     // MARK: Adding
@@ -110,7 +136,6 @@ final class ShotStore: ObservableObject {
             let wasEmpty = shots.isEmpty
             let position = min(max(index ?? shots.count, 0), shots.count)
             shots.insert(contentsOf: fresh, at: position)
-            lastSaved = nil
             if wasEmpty && batchName.isEmpty { suggestName(automatic: true) }
         }
         var notes: [String] = []
@@ -211,19 +236,16 @@ final class ShotStore: ObservableObject {
         guard !ids.isEmpty else { return }
         shots.removeAll { ids.contains($0.id) }
         selection.subtract(ids)
-        lastSaved = nil
     }
 
     func rename(_ id: Shot.ID, to name: String) {
         let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty, let index = shots.firstIndex(where: { $0.id == id }) else { return }
         shots[index].name = clean
-        lastSaved = nil
     }
 
     func move(from offsets: IndexSet, to destination: Int) {
         shots.move(fromOffsets: offsets, toOffset: destination)
-        lastSaved = nil
     }
 
     func clear() {
@@ -236,11 +258,13 @@ final class ShotStore: ObservableObject {
     // MARK: Naming
 
     /// Fills the name from the first screenshot's largest real words (usually
-    /// the page or company heading), read on device. Automatic suggestions
+    /// the page or company heading), read on device: the first selected row
+    /// when rows are selected, else the first row. Automatic suggestions
     /// never overwrite a name you typed.
     func suggestName(automatic: Bool = false) {
         guard !suggesting else { return }
-        let candidates = shots.prefix(3).map(\.data)
+        let chosen = shots.filter { selection.contains($0.id) }
+        let candidates = (chosen.isEmpty ? shots : chosen).prefix(3).map(\.data)
         guard !candidates.isEmpty else { return }
         suggesting = true
         Task.detached(priority: .userInitiated) {
@@ -265,14 +289,32 @@ final class ShotStore: ObservableObject {
     // MARK: ⌘V
 
     /// ⌘V adds screenshots whenever the clipboard holds images, and otherwise
-    /// behaves normally (text fields, the Save dialog's name field).
+    /// behaves normally (text fields, the Save dialog's name field). Esc
+    /// acknowledges the "Saved …" bar while the main window is key.
     func installPasteKey() {
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             // Local monitors run on the main thread.
-            let handled = MainActor.assumeIsolated { ShotStore.shared.handlePasteKey(event) }
+            let handled = MainActor.assumeIsolated {
+                ShotStore.shared.handlePasteKey(event) || ShotStore.shared.handleEscapeKey(event)
+            }
             return handled ? nil : event
         }
+    }
+
+    private func handleEscapeKey(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        guard event.keyCode == 53, flags.isEmpty, lastSaved != nil,
+              NSApp.modalWindow == nil,
+              let window = listView?.window, window.isKeyWindow, window.attachedSheet == nil
+        else { return false }
+        dismissSaved()
+        return true
+    }
+
+    /// The "Saved …" bar's ✕ (or Esc). The PDF stays where it was saved.
+    func dismissSaved() {
+        lastSaved = nil
     }
 
     private func handlePasteKey(_ event: NSEvent) -> Bool {
@@ -351,7 +393,8 @@ final class ShotStore: ObservableObject {
     }
 
     private func compose(to url: URL) {
-        let sources = shots.map { SourceImage(name: $0.name, data: $0.data) }
+        let sources = shotsToSave.map { SourceImage(name: $0.name, data: $0.data) }
+        let listCount = shots.count
         var options = ComposeOptions()
         options.title = url.deletingPathExtension().lastPathComponent
         options.recognizeText = recognizeText
@@ -374,7 +417,8 @@ final class ShotStore: ObservableObject {
                     textURL = mdURL
                 }
                 let saved = SavedPDF(url: url, textURL: textURL, pageCount: result.pageCount,
-                                     byteCount: result.byteCount, screenshotCount: count)
+                                     byteCount: result.byteCount, screenshotCount: count,
+                                     listCount: listCount)
                 await MainActor.run {
                     ShotStore.shared.progress = nil
                     ShotStore.shared.lastSaved = saved
