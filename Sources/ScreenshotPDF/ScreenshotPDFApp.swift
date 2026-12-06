@@ -11,7 +11,7 @@ struct ScreenshotPDFApp: App {
         Window("Screenshot PDF", id: "main") {
             NavigationSplitView {
                 LibrarySidebar()
-                    .navigationSplitViewColumnWidth(min: 200, ideal: 250, max: 380)
+                    .navigationSplitViewColumnWidth(min: 200, ideal: 280, max: 480)
             } detail: {
                 ContentView()
                     .frame(minWidth: 740, minHeight: 540)

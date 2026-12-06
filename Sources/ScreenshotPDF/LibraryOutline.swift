@@ -134,7 +134,12 @@ final class LibraryOutlineController: NSObject, NSOutlineViewDataSource, NSOutli
             reloadPending = true
             return
         }
-        let expanded = Set(allItems().filter { outline.isItemExpanded($0) }.map(\.id))
+        var expanded = Set(allItems().filter { outline.isItemExpanded($0) }.map(\.id))
+        if !restoredExpansion {
+            // First load: the folders that were open when the app last ran.
+            restoredExpansion = true
+            expanded.formUnion(UserDefaults.standard.stringArray(forKey: Self.expansionKey) ?? [])
+        }
         let selected = selectedItems().map(\.id)
         if root.id != library.rootID {
             // A different library folder: start over.
@@ -179,6 +184,26 @@ final class LibraryOutlineController: NSObject, NSOutlineViewDataSource, NSOutli
         select(ids: selected.isEmpty ? [library.selection].compactMap { $0 } : selected)
         applyingSelection = false
         publishSelection()
+        saveExpansion()
+    }
+
+    // MARK: Open folders, remembered between launches
+
+    private static let expansionKey = "expandedFolders"
+    private var restoredExpansion = false
+
+    private func saveExpansion() {
+        guard outline != nil, restoredExpansion else { return }
+        let open = allItems().filter { $0.isFolder && !$0.isRoot && outline.isItemExpanded($0) }.map(\.id)
+        UserDefaults.standard.set(open, forKey: Self.expansionKey)
+    }
+
+    func outlineViewItemDidExpand(_ notification: Notification) {
+        if !applyingSelection { saveExpansion() }
+    }
+
+    func outlineViewItemDidCollapse(_ notification: Notification) {
+        if !applyingSelection { saveExpansion() }
     }
 
     /// Tells the store every selected row, for the action panel.
@@ -595,9 +620,6 @@ final class LibraryCell: NSTableCellView {
             }
             icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         }
-        // A PDF or folder is told apart by how its name starts; a screenshot
-        // ("Screenshot 2026-12-06 at 10.15.32") by how it ends.
-        label.lineBreakMode = item.node?.kind == .image ? .byTruncatingMiddle : .byTruncatingTail
         // Inside "KKR", "KKR - Portfolio 2026-12-02" reads "Portfolio 2026-12-02".
         label.stringValue = item.isRoot ? "Library"
             : (item.node.map { Library.displayName(of: $0, root: root) } ?? item.url.lastPathComponent)

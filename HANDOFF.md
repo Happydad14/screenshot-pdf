@@ -51,6 +51,9 @@ at a time (does the control exist), never as a sequence a person follows.
    selection's actions (the same list as the panel and right-click); the
    toolbar buttons carry their names; Return renames a list row; Quick Look
    no longer takes the keyboard, so Space closes it and the arrows browse.
+9. *The sidebar forgot which folders were open* at every launch. It now
+   remembers them, and a row added from a library file follows that file
+   when it is moved or renamed (so it still goes to Used Screenshots).
 
 **Used Screenshots** (`UsedShots` in the core, unit-tested)
 
@@ -91,6 +94,9 @@ the list after a quit and relaunch) and unit tests for `UsedShots`,
 4. *PDF bookmarks per screenshot* (names as an outline in Preview).
 5. *Compact rows* for batches of 30+: the 96-pt rows show five at a time.
 6. *First-run hint in an empty library* (the footer buttons are icons only).
+7. *A second line in sidebar rows* (date, pages): long names still truncate
+   in the middle, so two same-day PDFs with long names differ only in their
+   last characters. The sidebar can be dragged wider (now up to 480 pt).
 
 REBUILD ON THE MAC: `cd ~/screenshot-pdf && git pull && scripts/build-app.sh --install && open "/Applications/Screenshot PDF.app"`.
 
