@@ -595,6 +595,9 @@ final class LibraryCell: NSTableCellView {
             }
             icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         }
+        // A PDF or folder is told apart by how its name starts; a screenshot
+        // ("Screenshot 2026-12-06 at 10.15.32") by how it ends.
+        label.lineBreakMode = item.node?.kind == .image ? .byTruncatingMiddle : .byTruncatingTail
         // Inside "KKR", "KKR - Portfolio 2026-12-02" reads "Portfolio 2026-12-02".
         label.stringValue = item.isRoot ? "Library"
             : (item.node.map { Library.displayName(of: $0, root: root) } ?? item.url.lastPathComponent)

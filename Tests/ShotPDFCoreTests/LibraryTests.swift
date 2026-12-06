@@ -346,6 +346,8 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(record.shots[1].movedFrom, "KKR/Filed shot.png")
         XCTAssertNil(record.shots[0].movedFrom)
         XCTAssertTrue(UsedShots.about(record).contains("| 2 | 02 Filed shot.png | Filed shot.png |"))
+        let json = try String(contentsOf: batch.folder.appendingPathComponent("used.json"), encoding: .utf8)
+        XCTAssertTrue(json.contains("\"KKR/KKR - Deck 2026-12-06.pdf\""), "paths are written plainly: \(json)")
 
         // A second PDF of the same name gets its own folder.
         let again = try UsedShots.store([UsedSource(name: "x", data: png, digest: "ccc")], pages: [1...1],

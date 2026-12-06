@@ -387,6 +387,27 @@ final class ShotStore: ObservableObject {
         shots[index].sourceURL = file
     }
 
+    /// A file or folder was moved or renamed in the library: rows that were
+    /// added from it (or from inside it) follow it.
+    func noteMoved(from old: URL, to new: URL) {
+        let oldPath = old.standardizedFileURL.path
+        let newPath = new.standardizedFileURL.path
+        guard oldPath != newPath else { return }
+        var updated = shots
+        var changed = false
+        for index in updated.indices {
+            guard let path = updated[index].sourceURL?.standardizedFileURL.path else { continue }
+            if path == oldPath {
+                updated[index].sourceURL = new
+                changed = true
+            } else if path.hasPrefix(oldPath + "/") {
+                updated[index].sourceURL = URL(fileURLWithPath: newPath + path.dropFirst(oldPath.count))
+                changed = true
+            }
+        }
+        if changed { shots = updated }
+    }
+
     @discardableResult
     func pasteFromClipboard(label: String = "Pasted") -> Bool {
         let inputs = PasteboardReader.inputs(from: .general, label: label)

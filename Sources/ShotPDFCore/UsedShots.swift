@@ -2,8 +2,8 @@ import Foundation
 
 /// What `Used Screenshots/<PDF name>/used.json` says: which PDF these
 /// screenshots made, when, and which pages each one became.
-public struct UsedRecord: Codable, Equatable {
-    public struct Shot: Codable, Equatable {
+public struct UsedRecord: Codable, Equatable, Sendable {
+    public struct Shot: Codable, Equatable, Sendable {
         /// The file in the batch's folder, e.g. "02 KKR portfolio list.png".
         public var file: String
         /// Its name in the list when the PDF was saved.
@@ -50,7 +50,7 @@ public struct UsedRecord: Codable, Equatable {
 }
 
 /// A screenshot that went into a PDF.
-public struct UsedSource {
+public struct UsedSource: Sendable {
     public let name: String
     public let data: Data
     public let digest: String
@@ -67,7 +67,7 @@ public struct UsedSource {
 }
 
 /// One PDF's used screenshots: their folder and its record.
-public struct UsedBatch: Equatable {
+public struct UsedBatch: Equatable, Sendable {
     public let folder: URL
     public let record: UsedRecord
 }
@@ -242,7 +242,8 @@ public enum UsedShots {
 
     private static var encoder: JSONEncoder {
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        // Paths stay readable ("KKR/Deck.pdf", not "KKR\/Deck.pdf").
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         encoder.dateEncodingStrategy = .iso8601
         return encoder
     }
@@ -257,8 +258,8 @@ public enum UsedShots {
 /// The list as it was when the app last ran, so a quit, a closed window or a
 /// crash never loses screenshots that exist nowhere else (a copied
 /// screenshot is only ever in the list).
-public struct SessionFile: Codable, Equatable {
-    public struct Entry: Codable, Equatable {
+public struct SessionFile: Codable, Equatable, Sendable {
+    public struct Entry: Codable, Equatable, Sendable {
         public var digest: String
         public var ext: String
         public var name: String
@@ -310,7 +311,7 @@ public enum SessionStore {
             }
         }
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         try encoder.encode(session).write(to: folder.appendingPathComponent(manifestName), options: .atomic)
         for name in (try? fileManager.contentsOfDirectory(atPath: folder.path)) ?? [] where !keep.contains(name) {
             try? fileManager.removeItem(at: folder.appendingPathComponent(name))

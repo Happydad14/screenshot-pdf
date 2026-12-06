@@ -553,11 +553,11 @@ func runSteps() -> Int32 {
         let counted = anyText(containing: "1 of \(listed) screenshots ·") != nil
         pause(5) // no timeout: it is still there
         let stayed = element(identifier: "saved-banner-close") != nil
-        if let close = element(identifier: "saved-banner-close").flatMap(frame) { click(center(close)) }
         // Three other rows are still waiting, so the bar offers to take off
         // only the saved one, not to empty the list.
         let keepsOthers = element(identifier: "saved-banner-remove-saved") != nil
             && element(identifier: "saved-banner-new-batch") == nil
+        if let close = element(identifier: "saved-banner-close").flatMap(frame) { click(center(close)) }
         check("9-dismiss-banner: the Saved bar counts what was saved, stays, and goes away with its ✕",
               counted && stayed && keepsOthers && waitFor(4) { element(identifier: "saved-banner-close") == nil },
               "counted \(counted), stayed \(stayed), offers to remove only the saved row \(keepsOthers)")
@@ -649,8 +649,11 @@ func runSteps() -> Int32 {
             backToPDF = waitFor(5) { outlineRow(pdfName).map(isSelected) ?? false }
         }
     }
-    // Step 1 filed 01-company in KKR; once used in a PDF, that file moved to the storage.
+    // Step 1 filed 01-company in KKR; once used in a PDF, that file moved to
+    // the storage. So did promised-shot, which step 6 moved to KKR after it
+    // had joined the list from the library.
     let movedOut = !exists("KKR/01-company.png") && recordText.contains("KKR/01-company.png")
+        && !exists("KKR/promised-shot.png")
     check("14-used-screenshots: each PDF's screenshots are kept with a record, and the PDF leads to them and back",
           kept.count == 1 && (kept.first?.hasPrefix("01 01-company") ?? false) && recorded && movedOut
               && allKept == listed && toScreenshots && backToPDF,

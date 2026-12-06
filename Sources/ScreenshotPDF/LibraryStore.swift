@@ -214,6 +214,7 @@ final class LibraryStore: ObservableObject {
     func rename(_ node: LibraryNode, to name: String) {
         perform {
             let url = try Library.rename(node.url, to: name)
+            ShotStore.shared.noteMoved(from: node.url, to: url)
             let wasSelected = selection == node.id
             refresh()
             if wasSelected { selection = url.path }
@@ -294,7 +295,8 @@ final class LibraryStore: ObservableObject {
                     if copy {
                         try Library.copyIn(url, into: folder)
                     } else {
-                        try Library.move(url, into: folder)
+                        let moved = try Library.move(url, into: folder)
+                        ShotStore.shared.noteMoved(from: url, to: moved)
                     }
                     filed += 1
                 } else if Library.isImportable(url) {
