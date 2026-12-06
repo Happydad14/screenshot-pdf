@@ -155,7 +155,8 @@ public enum PDFComposer {
             context.endPDFPage()
         }
         if options.bookmarks, sources.count > 1 {
-            context.setOutline(Self.outline(title: options.title, pages: pages.map(\.info)) as CFDictionary)
+            // Core Graphics has no Swift spelling for this one.
+            CGPDFContextSetOutline(context, Self.outline(title: options.title, pages: pages.map(\.info)) as CFDictionary)
         }
         context.closePDF()
 
