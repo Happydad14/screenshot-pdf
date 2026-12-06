@@ -60,6 +60,9 @@ if [ "${CI:-}" = "true" ] || [ "${DRAG_TEST:-}" = "1" ]; then
   sleep 6
   status=0
   build/drag-test "$lib" "$PWD/$out" "$PWD/$out" || status=$?
+  echo "What the app decided (unified log):"
+  log show --last 5m --style compact \
+    --predicate 'subsystem == "io.github.happydad14.screenshot-pdf"' 2>/dev/null | tail -60 || true
   pkill -x ScreenshotPDF || true
   if [ -n "$previous" ]; then
     defaults write "$domain" libraryPath "$previous"

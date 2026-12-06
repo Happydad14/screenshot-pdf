@@ -200,18 +200,30 @@ final class ShotTableController: NSObject, NSTableViewDataSource, NSTableViewDel
         }
         let operation: NSDragOperation = DropReader.canRead(info.draggingPasteboard) ? .copy : []
         dropHover(operation != [])
+        let note = "\(operation.rawValue) from \(info.draggingSource == nil ? "another app" : "this app")"
+        if note != lastValidation {
+            lastValidation = note
+            dragLog.notice("list validate: \(note, privacy: .public)")
+        }
         return operation
     }
+
+    private var lastValidation = ""
 
     func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo,
                    row: Int, dropOperation: NSTableView.DropOperation) -> Bool {
         dropHover(false)
+        lastValidation = ""
         if (info.draggingSource as? NSTableView) === tableView {
             guard !draggedRows.isEmpty else { return false }
+            dragLog.notice("list reorder: \(self.draggedRows.count) row(s)")
             store.move(from: draggedRows, to: row)
             return true
         }
-        return store.acceptDrop(info.draggingPasteboard, at: row)
+        let what = DropReader.describe(info.draggingPasteboard)
+        let accepted = store.acceptDrop(info.draggingPasteboard, at: row)
+        dragLog.notice("list drop: \(what, privacy: .public) → \(accepted ? "accepted" : "refused", privacy: .public)")
+        return accepted
     }
 
     func dropHover(_ hovering: Bool) {

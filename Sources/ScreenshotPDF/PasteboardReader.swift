@@ -1,6 +1,12 @@
 import AppKit
+import OSLog
 import ShotPDFCore
 import UniformTypeIdentifiers
+
+/// Drag-and-drop decisions, for Console.app or `log show --predicate
+/// 'subsystem == "io.github.happydad14.screenshot-pdf"'`. Kinds and counts
+/// only, never file or folder names.
+let dragLog = Logger(subsystem: "io.github.happydad14.screenshot-pdf", category: "drag")
 
 /// Something to add to the list: image bytes (clipboard, drag from a browser)
 /// or a file or folder on disk.
@@ -90,6 +96,16 @@ enum DropReader {
     /// A quick check while a drag hovers (reads no image bytes).
     static func canRead(_ pasteboard: NSPasteboard) -> Bool {
         pasteboard.availableType(from: types) != nil
+    }
+
+    /// "files", "promises", "images" or "nothing usable", for the log.
+    static func describe(_ pasteboard: NSPasteboard) -> String {
+        switch content(of: pasteboard) {
+        case .files(let urls)?: return "\(urls.count) file(s)"
+        case .promises(let receivers)?: return "\(receivers.count) promise(s)"
+        case .images(let images)?: return "\(images.count) image(s)"
+        case nil: return "nothing usable"
+        }
     }
 
     static func content(of pasteboard: NSPasteboard) -> DropContent? {

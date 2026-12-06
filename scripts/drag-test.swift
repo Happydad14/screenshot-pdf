@@ -64,7 +64,10 @@ final class SourceView: NSView, NSDraggingSource, NSFilePromiseProviderDelegate 
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    override func mouseDown(with event: NSEvent) { downEvent = event }
+    override func mouseDown(with event: NSEvent) {
+        print("  [\(title) source] mouse down")
+        downEvent = event
+    }
 
     override func mouseDragged(with event: NSEvent) {
         guard let down = downEvent, !queue.isEmpty else { return }
@@ -87,6 +90,14 @@ final class SourceView: NSView, NSDraggingSource, NSFilePromiseProviderDelegate 
         context == .outsideApplication ? [.copy, .move, .generic] : .copy
     }
 
+    func draggingSession(_ session: NSDraggingSession, willBeginAt screenPoint: NSPoint) {
+        print("  [\(title) source] drag began")
+    }
+
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        print("  [\(title) source] drag ended, operation \(operation.rawValue) (0 = refused, bounced back)")
+    }
+
     func filePromiseProvider(_ provider: NSFilePromiseProvider, fileNameForType fileType: String) -> String {
         current?.name ?? "promised.png"
     }
@@ -99,6 +110,7 @@ final class SourceView: NSView, NSDraggingSource, NSFilePromiseProviderDelegate 
         }
         do {
             try FileManager.default.copyItem(at: source, to: url)
+            print("  [\(title) source] wrote the promised file")
             completionHandler(nil)
         } catch {
             completionHandler(error)
@@ -219,6 +231,7 @@ func click(_ point: CGPoint) {
 }
 
 func drag(from start: CGPoint, to end: CGPoint) {
+    print("  drag (\(Int(start.x)), \(Int(start.y))) → (\(Int(end.x)), \(Int(end.y)))")
     post(.mouseMoved, start)
     pause(0.2)
     post(.leftMouseDown, start)
@@ -299,11 +312,15 @@ func activateTarget(_ target: NSRunningApplication) {
 }
 
 func activateSources() {
-    DispatchQueue.main.sync {
+    let titleBar: CGPoint = DispatchQueue.main.sync {
         NSApp.activate(ignoringOtherApps: true)
         window.orderFrontRegardless()
+        return CGPoint(x: window.frame.midX, y: screenHeight - window.frame.maxY + 8)
     }
-    pause(0.6)
+    pause(0.4)
+    // A click on its title bar, as a person would, makes it the key window.
+    click(titleBar)
+    pause(0.4)
 }
 
 // MARK: The steps
@@ -314,7 +331,8 @@ func check(_ step: String, _ passed: Bool, _ detail: @autoclosure () -> String =
     let extra = detail()
     print("\(passed ? "PASS" : "FAIL"): \(step)\(extra.isEmpty ? "" : " (\(extra))")")
     if !passed { failures += 1 }
-    snapshot(step.split(separator: " ").first.map(String.init) ?? "step")
+    // File names without the colon (artifact uploads refuse it).
+    snapshot(String(step.prefix { $0 != ":" && $0 != " " }))
 }
 
 func runSteps() -> Int32 {

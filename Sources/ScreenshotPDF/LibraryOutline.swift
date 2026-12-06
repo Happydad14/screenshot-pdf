@@ -272,6 +272,18 @@ final class LibraryOutlineController: NSObject, NSOutlineViewDataSource, NSOutli
                      proposedItem item: Any?, proposedChildIndex index: Int) -> NSDragOperation {
         let folder = dropFolder(for: item as? LibraryItem)
         outlineView.setDropItem(folder, dropChildIndex: NSOutlineViewDropOnItemIndex)
+        let operation = validation(info, folder: folder)
+        let note = "\(folder.isRoot ? "library" : "folder") → \(operation.rawValue) from \(info.draggingSource == nil ? "another app" : "this app")"
+        if note != lastValidation {
+            lastValidation = note
+            dragLog.notice("sidebar validate: \(note, privacy: .public)")
+        }
+        return operation
+    }
+
+    private var lastValidation = ""
+
+    private func validation(_ info: NSDraggingInfo, folder: LibraryItem) -> NSDragOperation {
         let pasteboard = info.draggingPasteboard
         guard DropReader.canRead(pasteboard) else { return [] }
         let urls = PasteboardReader.fileURLs(on: pasteboard)
@@ -298,10 +310,14 @@ final class LibraryOutlineController: NSObject, NSOutlineViewDataSource, NSOutli
     func outlineView(_ outlineView: NSOutlineView, acceptDrop info: NSDraggingInfo,
                      item: Any?, childIndex index: Int) -> Bool {
         let folder = dropFolder(for: item as? LibraryItem)
-        return library.acceptDrop(info.draggingPasteboard,
-                                  into: folder.url,
-                                  copy: !info.draggingSourceOperationMask.contains(.move),
-                                  fromBatch: info.draggingSource is ShotTableView)
+        lastValidation = ""
+        let what = DropReader.describe(info.draggingPasteboard)
+        let accepted = library.acceptDrop(info.draggingPasteboard,
+                                          into: folder.url,
+                                          copy: !info.draggingSourceOperationMask.contains(.move),
+                                          fromBatch: info.draggingSource is ShotTableView)
+        dragLog.notice("sidebar drop: \(what, privacy: .public) on \(folder.isRoot ? "library" : "folder", privacy: .public) → \(accepted ? "accepted" : "refused", privacy: .public)")
+        return accepted
     }
 
     // MARK: Right-click menu
